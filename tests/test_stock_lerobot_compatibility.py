@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+import tomllib
 
 from lerobot_robot_sourccey import (
     Sourccey,
@@ -14,6 +16,20 @@ from lerobot_robot_sourccey.battery import BatteryData
 from lerobot_robot_sourccey.robots.protobuf.sourccey_protobuf import SourcceyProtobuf
 from lerobot_robot_sourccey.sensors.imu import IMUConfig, IMUSample
 import lerobot_robot_sourccey.robots.sourccey_z_actuator.sourccey_z_actuator as z_module
+
+
+def test_all_lerobot_install_profiles_accept_supported_versions() -> None:
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]
+    dependencies = [*project["dependencies"]]
+    for extra in project["optional-dependencies"].values():
+        dependencies.extend(extra)
+    requirements = [Requirement(value) for value in dependencies]
+    lerobot_requirements = [requirement for requirement in requirements if requirement.name == "lerobot"]
+    assert lerobot_requirements
+    for requirement in lerobot_requirements:
+        assert "0.6.1" in requirement.specifier
+        assert "0.7.1" in requirement.specifier
+        assert "0.8.0" not in requirement.specifier
 
 
 def make_teleoperator(tmp_path: Path) -> SourcceyTeleoperator:

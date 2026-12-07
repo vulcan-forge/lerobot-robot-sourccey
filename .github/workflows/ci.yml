@@ -12,6 +12,15 @@ permissions:
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - lerobot: "0.6.1"
+            requirement: "lerobot[feetech]==0.6.1"
+          - lerobot: "0.7.0"
+            requirement: "lerobot[feetech]==0.7.0"
+          - lerobot: "vulcan-0.7.1"
+            requirement: "lerobot[feetech] @ git+https://github.com/vulcan-forge/lerobot-vulcan.git@56d1c5b1829bb3f06e719f1bd80441bb117de77d"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -23,13 +32,13 @@ jobs:
         run: uv python install 3.12
 
       - name: Run tests
-        run: uv run --with pytest pytest -q
+        run: uv run --with pytest --with "${{ matrix.requirement }}" pytest -q
 
       - name: Build distributions
         run: uv build --no-sources
 
       - name: Smoke test wheel
-        run: uv run --isolated --no-project --with dist/*.whl tests/smoke_test.py
+        run: uv run --isolated --no-project --with dist/*.whl --with "${{ matrix.requirement }}" tests/smoke_test.py
 
       - name: Smoke test source distribution
-        run: uv run --isolated --no-project --with dist/*.tar.gz tests/smoke_test.py
+        run: uv run --isolated --no-project --with dist/*.tar.gz --with "${{ matrix.requirement }}" tests/smoke_test.py

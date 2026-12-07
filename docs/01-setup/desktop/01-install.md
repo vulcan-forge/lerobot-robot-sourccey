@@ -3,7 +3,7 @@
 ## Requirements
 
 - Python 3.12 or 3.13
-- LeRobot 0.6.x
+- LeRobot 0.6.x or 0.7.x (validated with 0.6.1, 0.7.0, and Vulcan's 0.7.1 source)
 - `uv`
 - Network access to Sourccey's Linux computer
 
