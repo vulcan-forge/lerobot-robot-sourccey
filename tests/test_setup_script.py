@@ -27,6 +27,8 @@ def test_desktop_setup_dry_run_uses_desktop_profile() -> None:
     assert result.returncode == 0, result.stderr
     assert ".[desktop]" in result.stdout
     assert "Desktop setup complete" in result.stdout
+    assert "apt-get" not in result.stdout
+    assert "audio-service.json" not in result.stdout
 
 
 def test_robot_setup_dry_run_does_not_write_battery_by_default() -> None:
@@ -54,3 +56,31 @@ def test_battery_write_modes_are_mutually_exclusive() -> None:
     )
     assert result.returncode != 0
     assert "not allowed with argument" in result.stderr
+
+
+def test_robot_audio_only_preview_skips_environment_and_hardware_setup() -> None:
+    result = run_setup("robot", "--audio-only", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "audio-service.json" in result.stdout
+    assert "uv pip install" not in result.stdout
+    assert "udev rules" not in result.stdout
+    assert "Checking battery" not in result.stdout
+
+
+def test_robot_skip_audio_omits_audio_configuration() -> None:
+    result = run_setup("robot", "--skip-audio", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "audio-service.json" not in result.stdout
+    assert "apt-get" not in result.stdout
+
+
+def test_audio_only_cannot_hide_explicit_battery_write() -> None:
+    result = run_setup("robot", "--audio-only", "--flash-battery", "bq", "--dry-run")
+    assert result.returncode != 0
+    assert "cannot be combined with battery writes" in result.stderr
+
+
+def test_audio_only_is_robot_specific() -> None:
+    result = run_setup("desktop", "--audio-only", "--dry-run")
+    assert result.returncode != 0
+    assert "requires the robot profile" in result.stderr

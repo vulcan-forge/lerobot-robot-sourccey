@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .setup_audio import configure_robot_audio
+
 RULES_DESTINATION = Path("/etc/udev/rules.d/99-sourccey-hardware.rules")
 
 
@@ -29,17 +31,6 @@ def _run(command: list[str], *, dry_run: bool, label: str) -> bool:
     except (OSError, subprocess.CalledProcessError) as exc:
         _status(f"ERROR: {label} failed: {exc}")
         return False
-
-
-def _source_setup_script() -> Path | None:
-    candidates = (
-        Path.cwd() / "setup" / "setup.py",
-        Path(__file__).resolve().parents[2] / "setup" / "setup.py",
-    )
-    for candidate in candidates:
-        if candidate.is_file() and candidate.resolve() != Path(__file__).resolve():
-            return candidate
-    return None
 
 
 def _install_udev_rules(*, dry_run: bool) -> bool:
@@ -98,6 +89,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Finish Sourccey setup after package installation")
     parser.add_argument("profile", choices=("robot", "desktop"))
     parser.add_argument("--skip-udev", action="store_true")
+    audio = parser.add_mutually_exclusive_group()
+    audio.add_argument("--skip-audio", action="store_true", help="Skip audio utilities and disabled configuration")
+    audio.add_argument("--audio-only", action="store_true", help="Prepare robot audio only; skip udev and battery setup")
     battery = parser.add_mutually_exclusive_group()
     battery.add_argument("--configure-battery", action="store_true")
     battery.add_argument("--flash-battery", choices=("df", "bq"))
@@ -107,12 +101,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_installed(args: argparse.Namespace) -> int:
+    if args.audio_only and (args.profile != "robot" or args.configure_battery or args.flash_battery):
+        _status("ERROR: --audio-only requires the robot profile and cannot be combined with battery writes.")
+        return 1
     if args.profile == "desktop":
         _status("Desktop post-install setup complete.")
         return 0
     if platform.system() != "Linux" and not args.dry_run:
         _status("ERROR: the robot profile requires Linux.")
         return 1
+    if not args.skip_audio and not configure_robot_audio(print_status=_status, dry_run=args.dry_run):
+        return 1
+    if args.audio_only:
+        return 0
     if not args.skip_udev and not _install_udev_rules(dry_run=args.dry_run):
         return 1
     if args.configure_battery and not _battery_command(
@@ -140,9 +141,9 @@ def _run_installed(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    source_setup = _source_setup_script()
-    if source_setup is not None:
-        return subprocess.run([sys.executable, str(source_setup), *sys.argv[1:]], check=False).returncode
+    # This is always post-install setup, including editable installs. Delegating
+    # to the checkout bootstrap would create a second .venv and lose the selected
+    # local Vulcan environment. Bootstrap is explicitly `python setup/setup.py`.
     return _run_installed(build_parser().parse_args())
 
 

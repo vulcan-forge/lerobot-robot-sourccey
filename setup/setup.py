@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,13 +43,13 @@ class SetupScript:
             self.print_status(f"ERROR: {label} failed: {exc}")
             return False
 
-    def validate(self, profile: str) -> bool:
+    def validate(self, profile: str, *, require_uv: bool = True) -> bool:
         if not (self.project_root / "pyproject.toml").is_file() or not (
             self.project_root / "src" / "lerobot_robot_sourccey"
         ).is_dir():
             self.print_status(f"ERROR: {self.project_root} is not a lerobot-robot-sourccey checkout.")
             return False
-        if shutil.which("uv") is None:
+        if require_uv and shutil.which("uv") is None:
             self.print_status("ERROR: uv is required: https://docs.astral.sh/uv/getting-started/installation/")
             return False
         if profile == "robot" and platform.system() != "Linux" and not self.dry_run:
@@ -76,6 +77,12 @@ class SetupScript:
             f"Installing the {profile} profile",
         )
 
+    def configure_audio(self) -> bool:
+        # Load the shared stdlib helper without importing LeRobot or requiring an
+        # already-installed plugin during source-checkout bootstrap.
+        helper = runpy.run_path(str(self.project_root / "src/lerobot_robot_sourccey/setup_audio.py"))
+        return helper["configure_robot_audio"](print_status=self.print_status, dry_run=self.dry_run)
+
     @staticmethod
     def is_raspberry_pi() -> bool:
         for candidate in (Path("/proc/device-tree/model"), Path("/sys/firmware/devicetree/base/model")):
@@ -95,13 +102,25 @@ class SetupScript:
         skip_udev: bool,
         battery_action: str | None,
         skip_battery_check: bool,
+        skip_audio: bool = False,
+        audio_only: bool = False,
     ) -> bool:
-        if not self.validate(profile) or not self.ensure_environment(profile, python_version):
+        if audio_only and profile != "robot":
+            self.print_status("ERROR: --audio-only requires the robot profile.")
+            return False
+        if not self.validate(profile, require_uv=not audio_only):
+            return False
+        if audio_only:
+            return self.configure_audio()
+        if not self.ensure_environment(profile, python_version):
             return False
 
         if profile == "desktop":
             self.print_status("Desktop setup complete.")
             return True
+
+        if not skip_audio and not self.configure_audio():
+            return False
 
         if not skip_udev:
             if self.is_raspberry_pi() or self.dry_run:
@@ -132,6 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("profile", choices=("robot", "desktop"), help="Machine profile to install")
     parser.add_argument("--python", default=DEFAULT_PYTHON, help="Python version for a new .venv (default: 3.12)")
     parser.add_argument("--skip-udev", action="store_true", help="Do not install robot hardware aliases")
+    audio = parser.add_mutually_exclusive_group()
+    audio.add_argument("--skip-audio", action="store_true", help="Skip audio utilities and disabled configuration")
+    audio.add_argument("--audio-only", action="store_true", help="Prepare robot audio only; skip Python, udev, and battery setup")
     battery = parser.add_mutually_exclusive_group()
     battery.add_argument(
         "--configure-battery",
@@ -149,7 +171,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.audio_only and (args.profile != "robot" or args.configure_battery or args.flash_battery):
+        parser.error("--audio-only requires the robot profile and cannot be combined with battery writes")
     project_root = Path(__file__).resolve().parent.parent
     battery_action = "configure" if args.configure_battery else args.flash_battery
     success = SetupScript(project_root, dry_run=args.dry_run).run(
@@ -158,6 +183,8 @@ def main() -> int:
         skip_udev=args.skip_udev,
         battery_action=battery_action,
         skip_battery_check=args.skip_battery_check,
+        skip_audio=args.skip_audio,
+        audio_only=args.audio_only,
     )
     return 0 if success else 1
 

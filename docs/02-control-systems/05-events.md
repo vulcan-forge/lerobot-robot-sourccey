@@ -31,9 +31,15 @@ backend. No commands or voices are chosen by incoming events.
 ## Start an audio service without the motor host
 
 The standalone `sourccey-audio` process opens no motor, camera, or sensor
-connection. Install the package on Sourccey's Linux computer and install the
-system utilities `alsa-utils` and `espeak-ng`. Copy and edit
-[the example configuration](../../examples/audio-service.json):
+connection. Install the package on Sourccey's Linux computer and prepare the
+system utilities `alsa-utils` and `espeak-ng`.
+
+`sourccey-setup robot --audio-only` installs these utilities and creates a disabled
+per-user configuration at `~/.config/sourccey/audio-service.json`, preserving any
+existing file. See [robot installation](../01-setup/robot/01-install.md) for the
+source-checkout command and a dry-run preview. Edit the generated configuration
+or a copy of [the example configuration](../../examples/audio-service.json) using
+these steps:
 
 1. Set the active `session_id`, `robot_id`, and `profile_id` used by the controller.
 2. Replace both storage paths with private absolute paths writable by the service

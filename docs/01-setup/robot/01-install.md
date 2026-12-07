@@ -23,8 +23,9 @@ uv pip install "lerobot-robot-sourccey[robot]"
 
 ## Install from a source checkout
 
-The setup script creates `.venv`, installs the robot profile, installs udev
-aliases, and performs read-only hardware checks:
+The setup script creates `.venv`, installs the robot profile, prepares audio
+utilities and a disabled audio configuration, installs udev aliases, and performs
+read-only hardware checks:
 
 ```bash
 python setup/setup.py robot
@@ -62,5 +63,45 @@ LeRobot implementation and refreshes its installed version metadata after a
 branch update. Re-run the install after pulling dependency or entry-point changes.
 For other checkout locations, adjust the paths. This installs Python packages;
 it does not run setup scripts, change calibration, or start motors/audio.
+
+## Audio prerequisites
+
+Both robot setup entry points install the Debian/Raspberry Pi OS packages
+`alsa-utils` (`aplay`, `arecord`) and `espeak-ng` when their commands are missing.
+System package installation uses `sudo` when needed. If the tools are already
+available, setup skips the package-manager step. Other Linux distributions need
+the equivalent tools installed with their own package manager.
+
+Setup creates a private `~/.config/sourccey/audio-service.json` only if no file
+already exists, with state under `~/.local/state/sourccey/audio`. Existing audio
+configuration is preserved. The generated service, playback permission, and
+microphone permission all start disabled, and device mappings use `default` until
+you select the intended speaker/microphone. Setup does not start a service, open
+an audio device, play a test sound, or record anything.
+
+When desktop kiosk setup invokes this under `sudo`, the audio configuration and
+state belong to the invoking robot user (`SUDO_USER`), so that user's audio
+service can read the private configuration and write its ledger and recordings.
+
+To prepare only audio on a robot whose Python environment is already installed:
+
+```bash
+python setup/setup.py robot --audio-only --dry-run
+python setup/setup.py robot --audio-only
+```
+
+The installed-package equivalent is `sourccey-setup robot --audio-only`. From the
+desktop's `modules` directory, use its existing environment explicitly:
+
+```bash
+lerobot-vulcan/.venv/bin/sourccey-setup robot --audio-only
+```
+
+`--audio-only` skips Python environment installation, udev, and battery setup.
+`--skip-audio` skips audio preparation during full robot setup. Desktop setup does
+not install these robot audio prerequisites. See the
+[audio event guide](../../02-control-systems/05-events.md) for selecting devices,
+enabling the service, and sending events on 5557. Coordinate with an existing
+listener before starting another service on that port.
 
 Return to the [robot setup index](README.md).
