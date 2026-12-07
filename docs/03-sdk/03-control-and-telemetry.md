@@ -64,7 +64,8 @@ The local robot's dataset feature definitions are unchanged.
   torque state and support for expiring commands; `host_time_ms`: host wall clock.
 
 LiDAR, IMU and battery use background workers. The motor loop only copies their
-cached snapshots. Sensor exceptions retry with backoff and do not disconnect the
+cached snapshots. Arm calibration readiness is verified once at connection;
+capability snapshots do not read calibration registers. Sensor exceptions retry with backoff and do not disconnect the
 robot. LiDAR becomes unhealthy after one second, IMU after two, battery after 15.
 The host sends state keepalives even if no new camera frame arrives.
 

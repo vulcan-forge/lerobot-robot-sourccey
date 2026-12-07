@@ -99,6 +99,7 @@ class Sourccey(Robot):
         self.protobuf_converter = SourcceyProtobuf()
 
         # Track per-arm untorque state for edge detection
+        self._arm_control_ready = {"left": False, "right": False}
         self.untorque_left_prev = False
         self.untorque_right_prev = False
         self._z_hardware_available = True
@@ -165,6 +166,14 @@ class Sourccey(Robot):
     def connect(self, calibrate: bool = True) -> None:
         self.left_arm.connect(calibrate)
         self.right_arm.connect(calibrate)
+        # is_calibrated reads motor registers. Verify once at connection rather
+        # than issuing calibration reads on every 30 Hz telemetry snapshot.
+        for side, arm in (("left", self.left_arm), ("right", self.right_arm)):
+            try:
+                self._arm_control_ready[side] = bool(arm.is_calibrated)
+            except Exception as exc:
+                self._arm_control_ready[side] = False
+                logger.warning("Cannot verify %s arm calibration: %s", side, exc)
         # configure() leaves both buses untorqued. Keep software state in sync.
         self.untorque_left_prev = True
         self.untorque_right_prev = True
@@ -505,7 +514,7 @@ class Sourccey(Robot):
                 "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
                 "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],
                 "gripper_range": [0, 100],
-                "arms": {side: {"ready": arm.is_connected and arm.is_calibrated,
+                "arms": {side: {"ready": arm.is_connected and self._arm_control_ready.get(side, False),
                                 "torque_enabled": not getattr(self, f"untorque_{side}_prev")}
                          for side, arm in (("left", self.left_arm), ("right", self.right_arm))}}
 

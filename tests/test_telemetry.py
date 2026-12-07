@@ -74,3 +74,24 @@ def test_slower_voice_default_and_rate_validation():
     for rate in (True, 0, 301, 115.5):
         with pytest.raises(ValueError):
             LocalAudioConfig(tts_words_per_minute=rate)
+
+
+def test_control_capabilities_do_not_read_servo_registers():
+    from lerobot_robot_sourccey.robots.sourccey.sourccey import Sourccey
+    class Arm:
+        is_connected = True
+        @property
+        def is_calibrated(self):
+            raise AssertionError("Telemetry must not query motor calibration registers")
+    robot = object.__new__(Sourccey)
+    robot.left_arm = Arm()
+    robot.right_arm = Arm()
+    robot._arm_control_ready = {"left": True, "right": False}
+    robot._z_hardware_available = True
+    robot.z_actuator = SimpleNamespace(use_z_actuator=True)
+    robot.config = SimpleNamespace(left_arm_use_degrees=False, right_arm_use_degrees=False)
+    robot.untorque_left_prev = robot.untorque_right_prev = True
+    caps = robot.control_capabilities()
+    assert caps['arms']['left']['ready'] is True
+    assert caps['arms']['right']['ready'] is False
+    assert caps['arms']['left']['torque_enabled'] is False
