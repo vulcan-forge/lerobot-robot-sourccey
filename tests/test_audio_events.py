@@ -367,6 +367,9 @@ def test_host_event_lifecycle_without_robot():
                                                          speakers=("speaker",),
                                                          text_to_speech_speakers=("speaker",)))
     host = SourcceyHost(config)
+    assert host.zmq_observation_socket.getsockopt(zmq.SNDHWM) == 1
+    assert host.zmq_observation_socket.getsockopt(zmq.SNDBUF) == 64 * 1024
+    assert host.zmq_observation_socket.getsockopt(zmq.CONFLATE) == 0
     channel = host.event_channel
     client = EventClient(channel.endpoint)
     try:
@@ -376,4 +379,38 @@ def test_host_event_lifecycle_without_robot():
         client.close()
         host.disconnect()
     assert not channel.thread.is_alive()
+    assert channel.error is None
+
+
+@pytest.mark.parametrize('addresses', ['127.0.0.1', ['*'], ['127.0.0.0/8'], ['localhost'], [123]])
+def test_event_peer_filter_requires_exact_addresses(addresses):
+    with pytest.raises(ValueError):
+        EventChannelConfig(allowed_peer_addresses=addresses)
+
+
+def test_event_peer_filter_allows_only_the_configured_client():
+    import socket
+
+    config = EventChannelConfig(enabled=True, session_id='session', robot_id='robot', profile_id='profile',
+                               allowed_peer_addresses=['127.0.0.1'])
+    assert config.allowed_peer_addresses == ['127.0.0.1']
+    channel = EventChannel('tcp://127.0.0.1:*', policy(), allowed_peer_addresses=config.allowed_peer_addresses)
+    channel.start()
+    client = EventClient(channel.endpoint)
+    rejected_context = zmq.Context()
+    rejected = rejected_context.socket(zmq.DEALER)
+    rejected.setsockopt(zmq.LINGER, 0)
+    rejected.setsockopt(zmq.IMMEDIATE, 1)
+    # A second loopback source is reachable, but is outside the exact allowlist.
+    port = int(channel.endpoint.rsplit(':', 1)[1])
+    rejected.connect(f'tcp://127.0.0.2;127.0.0.1:{port}')
+    try:
+        send_when_connected(client, event())
+        receive_status(client, 'rejected')  # Authorized transport, no executor configured.
+        assert not rejected.poll(600, zmq.POLLOUT)
+    finally:
+        rejected.close(0)
+        rejected_context.term()
+        client.close()
+        channel.close()
     assert channel.error is None

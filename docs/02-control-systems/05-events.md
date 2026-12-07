@@ -1,7 +1,9 @@
 # Independent audio events
 
 Motor commands still use **5555** and Protobuf observations still use **5556**.
-Their framing, conflation, and 30 Hz loop are unchanged. **5557** carries
+Their Protobuf framing and 30 Hz motor loop are unchanged. The observation
+publisher bounds its message queue and TCP send buffer to limit video backlog
+on slower links. **5557** carries
 bidirectional audio events, acknowledgments, and recorded audio downloads. The
 unused 5558 and 5559 settings have been removed.
 
@@ -70,6 +72,15 @@ or equivalent access control. This transport supplies no authentication or
 encryption; session IDs are not credentials. The WebSocket motor relay does not
 forward events. For example, a separately configured SSH tunnel can expose the
 robot's loopback 5557 to the controller's loopback 5557.
+
+For a trusted LAN deployment, the service can instead bind directly to the
+robot's LAN IP, with `allowed_peer_addresses` set to exact controller IPv4
+addresses. For example, `"bind_host": "192.168.1.81"` and
+`"allowed_peer_addresses": ["192.168.1.194"]` restrict TCP acceptance to that
+computer. The controller then uses `tcp://192.168.1.81:5557` directly. This
+optional source-IP filter is not encryption or client authentication; update it
+if the controller's DHCP address changes. Omitting the list preserves existing
+behavior. Restarting the service resets the runtime audio switches to off.
 
 ## Controller usage
 

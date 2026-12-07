@@ -1,6 +1,7 @@
 """Bounded ROUTER/DEALER JSON transport, separate from motor/observation sockets."""
 
 from dataclasses import dataclass
+import ipaddress
 import json
 import logging
 import threading
@@ -27,6 +28,7 @@ class EventChannelConfig:
     microphones: tuple[str, ...] = ()
     max_recording_ms: int = 10000
     local_audio: LocalAudioConfig | None = None
+    allowed_peer_addresses: tuple[str, ...] = ()
 
     def __post_init__(self):
         if type(self.enabled) is not bool:
@@ -37,6 +39,7 @@ class EventChannelConfig:
             raise ValueError("Audio queue size must be between 1 and 64")
         if not isinstance(self.ledger_path, str) or not self.ledger_path:
             raise ValueError("Configure an audio ledger path")
+        _peer_addresses(self.allowed_peer_addresses)
 
     def policy(self):
         audio = self.local_audio or LocalAudioConfig()
@@ -48,7 +51,19 @@ class EventChannelConfig:
     def channel(self, port=5557):
         return EventChannel(f"tcp://{self.bind_host}:{port}", self.policy(),
                             ledger_path=self.ledger_path, queue_size=self.queue_size,
-                            local_audio=self.local_audio)
+                            local_audio=self.local_audio, allowed_peer_addresses=self.allowed_peer_addresses)
+
+
+def _peer_addresses(addresses):
+    if not isinstance(addresses, (tuple, list)) or len(addresses) > 16:
+        raise ValueError("Configure at most 16 exact peer IPv4 addresses")
+    for address in addresses:
+        if not isinstance(address, str):
+            raise ValueError("Configure exact peer IPv4 addresses")
+        parsed = ipaddress.IPv4Address(address)
+        if str(parsed) != address:
+            raise ValueError("Configure exact peer IPv4 addresses")
+    return tuple(addresses)
 
 
 def _socket(context, kind):
@@ -72,17 +87,19 @@ def _object(pairs):
 class EventChannel:
     """Own socket, ledger, and scheduler on one thread; no motor-loop callbacks.
 
-    No authentication is supplied here. Default binding is loopback; remote use
-    requires a trusted authenticated tunnel and server-owned session policy.
+    Default binding is loopback. Exact peer IP filtering can restrict a trusted
+    LAN deployment; it does not supply encryption or client authentication.
     """
 
-    def __init__(self, endpoint, policy, *, executor=None, ledger_path=":memory:", queue_size=4, local_audio=None):
+    def __init__(self, endpoint, policy, *, executor=None, ledger_path=":memory:", queue_size=4, local_audio=None,
+                 allowed_peer_addresses=()):
         if (executor is not None or local_audio is not None) and ledger_path == ":memory:":
             raise ValueError("An event channel with an executor requires a persistent ledger")
         if executor is not None and local_audio is not None:
             raise ValueError("Configure one executor")
         self.endpoint = endpoint
         self.local_audio = local_audio
+        self.allowed_peer_addresses = _peer_addresses(allowed_peer_addresses)
         self.options = dict(policy=policy, executor=executor, ledger_path=ledger_path, queue_size=queue_size)
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -116,6 +133,8 @@ class EventChannel:
             send(receiver.route(result), result)
 
         try:
+            for address in self.allowed_peer_addresses:
+                socket.setsockopt(zmq.TCP_ACCEPT_FILTER, address.encode("ascii"))
             options = dict(self.options)
             if self.local_audio is not None:
                 policy = options["policy"]

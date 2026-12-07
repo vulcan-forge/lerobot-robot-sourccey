@@ -1,4 +1,4 @@
-"""System package commands are mocked; no installation or audio I/O occurs."""
+"""System/mixer commands are mocked; no installation, playback or recording occurs."""
 
 from pathlib import Path
 import stat
@@ -19,6 +19,7 @@ def audio_home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_audio.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(setup_audio.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(setup_audio.subprocess, "run", lambda *_a, **_k: pytest.fail("unexpected subprocess"))
+    monkeypatch.setattr(setup_audio, "set_robot_playback_volume", lambda **_: True)
     return tmp_path
 
 
@@ -61,7 +62,7 @@ def test_missing_utilities_install_before_config_creation(audio_home, monkeypatc
         commands.append(command)
         assert not (audio_home / ".config/sourccey/audio-service.json").exists()
         if "install" in command:
-            available.update({"aplay", "arecord", "espeak-ng"})
+            available.update({"aplay", "arecord", "amixer", "alsactl", "espeak-ng"})
 
     monkeypatch.setattr(setup_audio.subprocess, "run", run)
     assert setup_audio.configure_robot_audio(print_status=lambda _: None)
@@ -107,6 +108,15 @@ def test_installed_desktop_setup_never_prepares_audio(audio_home, monkeypatch):
     monkeypatch.setattr(installed_setup, "configure_robot_audio", lambda **_: pytest.fail("desktop must not install robot audio"))
     assert installed_setup._run_installed(installed_setup.build_parser().parse_args(["desktop"])) == 0
     assert not list(audio_home.iterdir())
+
+
+def test_audio_only_setup_applies_the_shared_playback_default(audio_home, monkeypatch):
+    calls = []
+    monkeypatch.setattr(setup_audio, "set_robot_playback_volume", lambda **kwargs: calls.append(kwargs) or True)
+    assert installed_setup._run_installed(installed_setup.build_parser().parse_args(["robot", "--audio-only"])) == 0
+    assert len(calls) == 1
+    assert calls[0]["target_home"] == audio_home
+    assert not calls[0]["dry_run"]
 
 
 def test_sudo_kiosk_setup_creates_configuration_for_robot_user(audio_home, monkeypatch):

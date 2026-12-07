@@ -67,7 +67,7 @@ it does not run setup scripts, change calibration, or start motors/audio.
 ## Audio prerequisites
 
 Both robot setup entry points install the Debian/Raspberry Pi OS packages
-`alsa-utils` (`aplay`, `arecord`) and `espeak-ng` when their commands are missing.
+`alsa-utils` (`aplay`, `arecord`, `amixer`, `alsactl`) and `espeak-ng` when their commands are missing.
 System package installation uses `sudo` when needed. If the tools are already
 available, setup skips the package-manager step. Other Linux distributions need
 the equivalent tools installed with their own package manager.
@@ -77,7 +77,21 @@ already exists, with state under `~/.local/state/sourccey/audio`. Existing audio
 configuration is preserved. The generated service, playback permission, and
 microphone permission all start disabled, and device mappings use `default` until
 you select the intended speaker/microphone. Setup does not start a service, open
-an audio device, play a test sound, or record anything.
+a playback/recording stream, play a test sound, or record anything.
+
+Setup sets supported speaker/output mixers to **100%**, unmutes playback, and
+saves their ALSA state with `alsactl store` (using `sudo` when required). Capture,
+microphone-monitor, sidetone, and microphone-boost controls are excluded. If no
+speaker is attached, setup reports that hardware volume must be applied after
+connecting it and rerunning audio setup.
+
+When WirePlumber is installed, setup also sets the active default output to 100%
+without software boost. On WirePlumber 0.5+, it writes the invoking user's
+`~/.config/wireplumber/wireplumber.conf.d/60-sourccey-playback-volume.conf` and
+saves the output default for future device routes. Existing stored routes are
+updated by changing the active sink during setup. Input defaults are unchanged.
+See [WirePlumber's default sink volume setting](https://pipewire.pages.freedesktop.org/wireplumber/daemon/configuration/settings.html#device-routes-default-sink-volume).
+Sourccey Desktop kiosk setup delegates this work to the same robot setup helper.
 
 When desktop kiosk setup invokes this under `sudo`, the audio configuration and
 state belong to the invoking robot user (`SUDO_USER`), so that user's audio

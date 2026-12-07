@@ -62,6 +62,7 @@ def test_robot_audio_only_preview_skips_environment_and_hardware_setup() -> None
     result = run_setup("robot", "--audio-only", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert "audio-service.json" in result.stdout
+    assert "100%" in result.stdout
     assert "uv pip install" not in result.stdout
     assert "udev rules" not in result.stdout
     assert "Checking battery" not in result.stdout
