@@ -157,6 +157,10 @@ class AudioEventReceiver:
             ledger_file.touch(mode=0o600, exist_ok=True)
             ledger_file.chmod(0o600)
         self.db = sqlite3.connect(ledger_path)
+        # WAL keeps durable ledger commits from rewriting the main database on
+        # every acknowledgment, which is costly on a busy robot SD card.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS audio_requests (session TEXT, request TEXT, payload TEXT, result TEXT, route BLOB, PRIMARY KEY(session, request))")
         for session, request, result in self.db.execute("SELECT session, request, result FROM audio_requests").fetchall():
             status = json.loads(result)["status"]
@@ -199,15 +203,16 @@ class AudioEventReceiver:
             return self._result("", "", "rejected", "Invalid request identity or inactive session")
         payload = json.dumps(event, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         event = json.loads(payload)  # Own the immutable retry payload, not caller dictionaries.
-        row = self.db.execute("SELECT payload, result FROM audio_requests WHERE session=? AND request=?", (session, request)).fetchone()
+        row = self.db.execute("SELECT payload, result, route FROM audio_requests WHERE session=? AND request=?", (session, request)).fetchone()
         if row:
             if row[0] != payload:
                 return self._result(session, request, "rejected", "Request ID reused with a different payload")
             command = event.get("command")
             if isinstance(command, dict) and command.get("operation") == "get_audio" and not self.microphone_enabled:
                 return self._result(session, request, "rejected", "Microphone transfer disabled")
-            with self.db:
-                self.db.execute("UPDATE audio_requests SET route=? WHERE session=? AND request=?", (route, session, request))
+            if row[2] != route:
+                with self.db:
+                    self.db.execute("UPDATE audio_requests SET route=? WHERE session=? AND request=?", (route, session, request))
             return json.loads(row[1])
         first = self.clock()
         result = self._result(session, request, "rejected", "Invalid event")

@@ -10,7 +10,10 @@ import subprocess
 import sys
 import time
 
-from .artifacts import wav_info
+if __package__:
+    from .audio_formats import wav_info
+else:
+    from audio_formats import wav_info
 
 
 def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None):

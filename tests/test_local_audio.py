@@ -316,9 +316,14 @@ def test_client_builder_retains_retry_payload_without_sending():
     assert client.set_enabled("enable", playback=True, microphone=False)["command"]["microphone"] is False
 
 
-def test_real_worker_with_fake_utilities_never_opens_audio_devices(tmp_path):
+def test_real_worker_with_fake_utilities_never_opens_audio_devices(tmp_path, monkeypatch):
     # Exercise the real process/pipe lifecycle with a synthetic WAV producer.
     # The same script stands in for espeak, aplay, and arecord; none is invoked.
+    # Worker startup must not initialize the robotics package (and PyTorch).
+    package = tmp_path / "lerobot_robot_sourccey"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise RuntimeError('Robotics package imported by audio worker')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     utility = tmp_path / "fake-audio"
     utility.write_text(f"#!{sys.executable}\n" + '''
 import sys, wave

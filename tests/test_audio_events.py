@@ -81,6 +81,16 @@ def test_retry_conflict_and_completed_replay(receiver):
     assert [r["status"] for r in results] == ["queued", "playing", "completed"]
 
 
+def test_same_connection_retry_does_not_rewrite_ledger(receiver):
+    runtime, _, _, _ = receiver
+    original = runtime.submit(event(), route=b"client-1")
+    changes = runtime.db.total_changes
+    assert runtime.submit(event(), route=b"client-1") == original
+    assert runtime.db.total_changes == changes
+    assert runtime.submit(event(), route=b"client-2") == original
+    assert runtime.db.total_changes == changes + 1
+
+
 def test_queue_bounds_and_priority_stop(receiver):
     runtime, player, _, _ = receiver
     runtime.submit(event("active"))

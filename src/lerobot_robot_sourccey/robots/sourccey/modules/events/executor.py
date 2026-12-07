@@ -107,7 +107,8 @@ class LocalAudioExecutor:
         self.command = dict(command)
         self.completion = None
         # No shell and no event text in argv. The open pipe is the parent's lease.
-        self.process = self.popen([sys.executable, "-m", __package__ + ".worker", str(folder)],
+        # Launch the file directly so each utterance avoids robotics/PyTorch imports.
+        self.process = self.popen([sys.executable, str(Path(__file__).with_name("worker.py")), str(folder)],
                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
 
