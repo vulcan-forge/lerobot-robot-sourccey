@@ -8,6 +8,8 @@ controller computer unless a guide says otherwise.
 2. [Record](02-record.md) — collect teleoperated demonstrations.
 3. [Replay](03-replay.md) — replay a recorded episode on Sourccey.
 4. [Rollout](04-rollout.md) — deploy a trained policy on Sourccey.
+5. [Independent events](05-events.md) — the optional bidirectional audio event
+   contract and transport on 5557.
 
 Dataset tooling and policy training are documented under
 [AI and datasets](../04-ai/README.md).

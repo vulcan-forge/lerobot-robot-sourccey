@@ -21,6 +21,7 @@ from lerobot_robot_sourccey.motors.dc_motors_controller import DCMotor, MotorNor
 
 from lerobot.robots.config import RobotConfig
 from .modules.slam.config import SlamInputConfig
+from .modules.events.transport import EventChannelConfig
 
 
 def _opencv_camera(index_or_path: str) -> OpenCVCameraConfig:
@@ -115,10 +116,10 @@ class SourcceyHostConfig:
     port_zmq_cmd: int = 5555
     port_zmq_observations: int = 5556
 
-    # Text + audio (used by voice pipeline)
-    port_zmq_text_in: int = 5557  # receive text from client
-    port_zmq_text_out: int = 5558  # send text/events to client
-    port_zmq_audio: int = 5559  # publish PCM16 audio stream
+    # Event channel. None preserves the legacy 5557 configuration field as alias.
+    port_zmq_events: int | None = None
+    events: EventChannelConfig = field(default_factory=EventChannelConfig)
+    port_zmq_text_in: int = 5557  # compatibility alias for bidirectional events
 
     # Discovery Ports
     discovery_port: int = 42111

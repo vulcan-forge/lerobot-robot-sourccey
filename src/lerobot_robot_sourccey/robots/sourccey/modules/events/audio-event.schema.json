@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sourccey:audio-event-v2",
+  "title": "Independent audio event — harness schema 2",
+  "description": "A once-per-request event, separate from periodic motor target messages. Structure only: receiver deduplication, queueing, acknowledgments and execution are not implemented by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "request_id", "session_id", "robot_id", "profile_id", "ttl_ms", "command"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "kind": {"const": "audio_event"},
+    "request_id": {"$ref": "#/$defs/id"},
+    "session_id": {"$ref": "#/$defs/id"},
+    "robot_id": {"$ref": "#/$defs/id"},
+    "profile_id": {"$ref": "#/$defs/id"},
+    "ttl_ms": {
+      "type": "integer", "minimum": 1, "maximum": 60000,
+      "description": "Latest start deadline from the receiver's FIRST receipt, never reset by a retry. Receipt timestamps are owned by the receiver."
+    },
+    "command": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["operation", "device_id", "text", "max_duration_ms"],
+          "properties": {
+            "operation": {"const": "speak_text"},
+            "device_id": {"$ref": "#/$defs/id"},
+            "text": {
+              "type": "string", "minLength": 1, "maxLength": 500,
+              "allOf": [
+                {"pattern": "\\S"},
+                {"pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f]*$"}
+              ],
+              "description": "Literal plain text, not a command, markup or SSML. Backend and voice belong to trusted device configuration."
+            },
+            "max_duration_ms": {"$ref": "#/$defs/duration"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["operation", "device_id", "artifact_id", "max_duration_ms"],
+          "properties": {
+            "operation": {"const": "play_audio"},
+            "device_id": {"$ref": "#/$defs/id"},
+            "artifact_id": {"$ref": "#/$defs/id"},
+            "max_duration_ms": {"$ref": "#/$defs/duration"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["operation", "device_id"],
+          "properties": {
+            "operation": {"const": "stop_playback"},
+            "device_id": {"$ref": "#/$defs/id"}
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$"},
+    "duration": {
+      "type": "integer", "minimum": 1, "maximum": 60000,
+      "description": "Wall-time budget after start for synthesis and playback; the trusted device profile may impose a lower cap. Exceeding it must not be reported as completed."
+    }
+  }
+}

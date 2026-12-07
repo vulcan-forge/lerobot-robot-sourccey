@@ -22,6 +22,7 @@ import zmq
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .modules.host import silence_camera_warnings_for_host
 from .modules.imu import IMUReporter
+from .modules.events import EventChannel
 from .modules.relay import poll_relay, start_relay, stop_relay
 from .sourccey import Sourccey
 
@@ -42,8 +43,23 @@ class SourcceyHost:
         self.connection_time_s = config.connection_time_s
         self.watchdog_timeout_ms = config.watchdog_timeout_ms
         self.max_loop_freq_hz = config.max_loop_freq_hz
+        self.event_channel = None
+        if config.events.enabled:
+            port = config.port_zmq_events if config.port_zmq_events is not None else config.port_zmq_text_in
+            try:
+                self.event_channel = EventChannel(
+                    f"tcp://{config.events.bind_host}:{port}", config.events.policy(),
+                    ledger_path=config.events.ledger_path, queue_size=config.events.queue_size,
+                )
+                self.event_channel.start()
+            except Exception:
+                self.disconnect()
+                raise
 
     def disconnect(self):
+        if self.event_channel is not None:
+            self.event_channel.close()
+            self.event_channel = None
         self.zmq_observation_socket.close()
         self.zmq_cmd_socket.close()
         self.zmq_context.term()
