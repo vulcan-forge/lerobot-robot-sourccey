@@ -342,6 +342,8 @@ class SourcceyZActuator:
 
         logical_command = 0.0 if settled else self.compute_command(position, target)
         motor_command = -logical_command if self.motor_invert else logical_command
+        if self._ctl_stop_event.is_set():
+            motor_command = 0.0
         self.driver.set_velocity(self.motor, motor_command, normalize=True, instant=instant)
 
         now = time.monotonic()
@@ -387,6 +389,8 @@ class SourcceyZActuator:
 
     def _ensure_controller_running(self) -> None:
         if self._ctl_thread is not None and self._ctl_thread.is_alive():
+            if self._ctl_stop_event.is_set():
+                raise RuntimeError("Previous lift controller is still stopping")
             return
 
         self._ctl_stop_event.clear()
@@ -403,8 +407,10 @@ class SourcceyZActuator:
         t = self._ctl_thread
         if t is not None and t.is_alive():
             t.join(timeout=float(join_timeout_s))
-        self._ctl_thread = None
         self.stop()
+        if t is not None and t.is_alive():
+            raise RuntimeError("Lift controller did not stop within the deadline")
+        self._ctl_thread = None
 
     def stop(self) -> None:
         """Stop motor output."""

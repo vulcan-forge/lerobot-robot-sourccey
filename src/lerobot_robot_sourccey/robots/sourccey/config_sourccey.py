@@ -50,6 +50,7 @@ def sourccey_cameras_config() -> dict[str, CameraConfig]:
         "front_right": _opencv_camera("/dev/cameraFrontRight"),
         "wrist_left": _opencv_camera("/dev/cameraWristLeft"),
         "wrist_right": _opencv_camera("/dev/cameraWristRight"),
+        "front_bottom": _opencv_camera("/dev/cameraFrontBottom"),
     }
 
 def sourccey_motor_models() -> dict[str, str]:
@@ -127,7 +128,13 @@ class SourcceyHostConfig:
     # Duration of the application
     connection_time_s: int = 86400
 
-    # Dead-man watchdog: stale command streams stop only the mobile base.
+    # Sensor workers are best-effort and do not run on the motor thread.
+    lidar_observations_enabled: bool = True
+    imu_observations_enabled: bool = True
+    battery_observations_enabled: bool = True
+    lidar_device: str = "/dev/lidarFront"
+
+    # Dead-man watchdog: stale command streams stop the mobile base and lift.
     watchdog_timeout_ms: int = 500
 
     # If robot jitters decrease the frequency and monitor cpu load with `top` in cmd

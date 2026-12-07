@@ -62,7 +62,7 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
             if operation == "speak_text":
                 text_file = folder / "speech.txt"
                 text_file.write_text(command["text"], encoding="utf-8")
-                run([task["espeak"], "-b", "1", "-v", task["voice"], "-f", str(text_file), "-w", str(output)])
+                run([task["espeak"], "-b", "1", "-v", task["voice"], "-s", str(task.get("words_per_minute", 115)), "-f", str(text_file), "-w", str(output)])
                 source = output
             elif operation == "play_audio":
                 source = Path(task["source"])

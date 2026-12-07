@@ -64,8 +64,17 @@ class _FakeBus:
     def __init__(self) -> None:
         self.enabled = 0
         self.disabled = 0
+        self.events = []
+
+    def sync_read(self, register):
+        self.events.append(("read", register))
+        return {"shoulder_pan": 12.0}
+
+    def sync_write(self, register, values):
+        self.events.append(("write", register, values))
 
     def enable_torque(self) -> None:
+        self.events.append(("enable",))
         self.enabled += 1
 
     def disable_torque(self) -> None:
@@ -146,3 +155,32 @@ def test_omitted_untorque_flag_preserves_current_state() -> None:
     robot.apply_untorque_flags({"untorque_left": False})
     assert robot.left_arm.bus.enabled == 1
     assert robot.untorque_left_prev is False
+
+
+def test_arm_torque_preloads_current_position_before_enable():
+    robot = _physical_robot_stub()
+    robot.untorque_left_prev = True
+    robot.apply_untorque_flags({"untorque_left": False})
+    assert robot.left_arm.bus.events == [("read", "Present_Position"), ("write", "Goal_Position", {"shoulder_pan": 12.0}), ("enable",)]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), True])
+def test_nonfinite_action_is_rejected(value):
+    with pytest.raises(ValueError):
+        SourcceyProtobuf().action_to_protobuf({"x.vel": value})
+
+
+def test_stop_patch_roundtrip():
+    converter = SourcceyProtobuf()
+    assert converter.protobuf_to_action(converter.action_to_protobuf({"stop_motion": True})) == {"stop_motion": True}
+
+
+def test_stop_motion_stops_lift_controller_and_holds_active_arms():
+    robot = _physical_robot_stub()
+    calls = []
+    robot.z_actuator.stop_position_controller = lambda: calls.append("lift-controller-stopped")
+    robot.stop_motion()
+    assert calls == ["lift-controller-stopped"]
+    assert robot.dc_motors_controller.actions[-1] == {"front_left":0,"front_right":0,"rear_left":0,"rear_right":0}
+    assert robot.left_arm.bus.events[-1][0:2] == ("write", "Goal_Position")
+    assert robot.right_arm.bus.events[-1][0:2] == ("write", "Goal_Position")

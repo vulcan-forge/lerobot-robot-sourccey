@@ -23,6 +23,7 @@ class LocalAudioConfig:
     # Trusted artifact IDs to absolute PCM16 WAV filenames; never supplied by events.
     playback_files: dict[str, str] = field(default_factory=dict)
     tts_voice: str = "en-us"
+    tts_words_per_minute: int = 115
     espeak_binary: str = "espeak-ng"
     aplay_binary: str = "aplay"
     arecord_binary: str = "arecord"
@@ -36,6 +37,8 @@ class LocalAudioConfig:
                 raise ValueError("Invalid trusted audio device/artifact mapping")
         if not isinstance(self.tts_voice, str) or not self.tts_voice or self.tts_voice.startswith("-") or len(self.tts_voice) > 128:
             raise ValueError("Invalid TTS voice")
+        if type(self.tts_words_per_minute) is not int or not 80 <= self.tts_words_per_minute <= 300:
+            raise ValueError("TTS rate must be 80–300 words per minute")
         for binary in (self.espeak_binary, self.aplay_binary, self.arecord_binary):
             if not isinstance(binary, str) or not binary or len(binary) > 4096:
                 raise ValueError("Invalid audio executable")
@@ -99,6 +102,7 @@ class LocalAudioExecutor:
         self.directory = tempfile.TemporaryDirectory(prefix="task-", dir=self.work_root)
         folder = Path(self.directory.name)
         task = dict(command=command, device=device, voice=self.config.tts_voice,
+                    words_per_minute=self.config.tts_words_per_minute,
                     espeak=self.config.espeak_binary, aplay=self.config.aplay_binary,
                     arecord=self.config.arecord_binary, lock_path=str(self.lock_path))
         if operation == "play_audio":

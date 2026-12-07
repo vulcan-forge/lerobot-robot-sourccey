@@ -8,6 +8,9 @@ SDK tools.
 2. [2D LiDAR](02-lidar.md) — validate the LD19, open its live viewer, and read
    scans from Python.
 
+3. [Remote control and telemetry](03-control-and-telemetry.md) — expiring motor
+   commands, five cameras, LiDAR/IMU snapshots, slower speech and battery events.
+
 After using the SDK, continue to [AI and datasets](../04-ai/README.md).
 
 Return to the [documentation index](../README.md).

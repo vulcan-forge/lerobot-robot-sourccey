@@ -22,6 +22,7 @@ import zmq
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .modules.host import silence_camera_warnings_for_host
 from .modules.imu import IMUReporter
+from .modules.telemetry import TelemetryMonitor
 from .modules.relay import poll_relay, start_relay, stop_relay
 from .sourccey import Sourccey
 
@@ -84,6 +85,14 @@ def main():
     logging.info("Starting Host")
     host_config = SourcceyHostConfig()
     host = SourcceyHost(host_config)
+    telemetry = TelemetryMonitor(lidar_enabled=host_config.lidar_observations_enabled,
+                                 imu_enabled=host_config.imu_observations_enabled,
+                                 battery_enabled=host_config.battery_observations_enabled,
+                                 lidar_device=host_config.lidar_device)
+    telemetry.start()
+    # The observation monitor owns the IMU when enabled.
+    if host_config.imu_observations_enabled:
+        host_config.imu_print_enabled = False
     imu_reporter = IMUReporter(host_config)
     imu_reporter.start()
     relay = start_relay(host_config)
@@ -102,6 +111,7 @@ def main():
 
         observation = None
         last_sent_camera_timestamps: dict[str, float | None] = {}
+        last_state_sent = 0.0
         while duration < host.connection_time_s:
             loop_start_time = time.time()
             poll_relay(relay)
@@ -113,6 +123,10 @@ def main():
                 robot_action = sourccey_pb2.SourcceyRobotAction()
                 robot_action.ParseFromString(msg_bytes)
 
+                if robot_action.expires_at_unix_ms:
+                    remaining_ms = robot_action.expires_at_unix_ms - time.time() * 1000
+                    if not 0 < remaining_ms <= 5000:
+                        raise ValueError("Expired motor command")
                 data = robot.protobuf_converter.protobuf_to_action(robot_action)
 
                 # Send action to robot
@@ -137,13 +151,18 @@ def main():
                 and not watchdog_active
             ):
                 logging.warning(
-                    "Command not received for more than %d milliseconds. Stopping the base.",
+                    "Command not received for more than %d milliseconds. Stopping the base and lift.",
                     host.watchdog_timeout_ms,
                 )
-                robot.stop_base()
+                robot.stop_motion()
                 watchdog_active = True
 
             observation = robot.get_observation()
+            if observation:
+                observation["telemetry"] = telemetry.snapshot()
+                observation["telemetry"]["cameras"] = dict(robot._camera_health)
+                observation["telemetry"]["capabilities"] = robot.control_capabilities()
+                observation["telemetry"]["host_time_ms"] = int(time.time() * 1000)
 
             # Send the observation to the remote agent
             try:
@@ -160,7 +179,7 @@ def main():
                             for cam_key, timestamp in current_camera_timestamps.items()
                         )
                     )
-                    if not has_new_camera_frame:
+                    if not has_new_camera_frame and time.monotonic() - last_state_sent < .1:
                         logging.debug("Skipping observation send: no new camera frame timestamps.")
                         elapsed = time.time() - loop_start_time
                         time.sleep(max(1 / host.max_loop_freq_hz - elapsed, 0))
@@ -173,6 +192,7 @@ def main():
                     # Send protobuf message instead of JSON
                     host.zmq_observation_socket.send(robot_state.SerializeToString(), flags=zmq.NOBLOCK)
                     last_sent_camera_timestamps = current_camera_timestamps
+                    last_state_sent = time.monotonic()
             except zmq.Again:
                 logging.info("Dropping observation, no client connected")
             except Exception as e:
@@ -191,6 +211,7 @@ def main():
         print("Shutting down Sourccey Host.")
         stop_relay(relay)
         imu_reporter.stop()
+        telemetry.stop()
         robot.disconnect()
         host.disconnect()
 

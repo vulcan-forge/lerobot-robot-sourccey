@@ -45,7 +45,7 @@ def make_teleoperator(tmp_path: Path) -> SourcceyTeleoperator:
 
 def test_stock_opencv_config_can_be_constructed() -> None:
     config = SourcceyConfig()
-    assert set(config.cameras) == {"front_left", "front_right", "wrist_left", "wrist_right"}
+    assert set(config.cameras) == {"front_left", "front_right", "wrist_left", "wrist_right", "front_bottom"}
 
 
 def test_robot_and_client_construct_with_stock_lerobot(tmp_path: Path, monkeypatch) -> None:

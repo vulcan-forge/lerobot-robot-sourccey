@@ -10,6 +10,7 @@ import zmq
 
 from .runtime import AudioEventReceiver, AudioPolicy
 from .executor import LocalAudioConfig, LocalAudioExecutor
+from .telemetry import TelemetryRequests
 
 
 @dataclass
@@ -29,6 +30,7 @@ class EventChannelConfig:
     max_recording_ms: int = 10000
     local_audio: LocalAudioConfig | None = None
     allowed_peer_addresses: tuple[str, ...] = ()
+    battery_cache_path: str = "~/.cache/sourccey/battery.json"
 
     def __post_init__(self):
         if type(self.enabled) is not bool:
@@ -51,7 +53,8 @@ class EventChannelConfig:
     def channel(self, port=5557):
         return EventChannel(f"tcp://{self.bind_host}:{port}", self.policy(),
                             ledger_path=self.ledger_path, queue_size=self.queue_size,
-                            local_audio=self.local_audio, allowed_peer_addresses=self.allowed_peer_addresses)
+                            local_audio=self.local_audio, allowed_peer_addresses=self.allowed_peer_addresses,
+                            battery_cache_path=self.battery_cache_path)
 
 
 def _peer_addresses(addresses):
@@ -92,11 +95,12 @@ class EventChannel:
     """
 
     def __init__(self, endpoint, policy, *, executor=None, ledger_path=":memory:", queue_size=4, local_audio=None,
-                 allowed_peer_addresses=()):
+                 allowed_peer_addresses=(), battery_cache_path="~/.cache/sourccey/battery.json"):
         if (executor is not None or local_audio is not None) and ledger_path == ":memory:":
             raise ValueError("An event channel with an executor requires a persistent ledger")
         if executor is not None and local_audio is not None:
             raise ValueError("Configure one executor")
+        self.telemetry = TelemetryRequests(policy, battery_cache_path)
         self.endpoint = endpoint
         self.local_audio = local_audio
         self.allowed_peer_addresses = _peer_addresses(allowed_peer_addresses)
@@ -162,7 +166,10 @@ class EventChannel:
                             raise ValueError("Expected one bounded JSON frame from a DEALER")
                         event = json.loads(frames[1].decode("utf-8"), object_pairs_hook=_object,
                                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid JSON number")))
-                        result = receiver.submit(event, route)
+                        if isinstance(event, dict) and event.get("kind") == "telemetry_request":
+                            result = self.telemetry.submit(event)
+                        else:
+                            result = receiver.submit(event, route)
                     except (ValueError, UnicodeError, RecursionError, TypeError):
                         result = receiver._result("", "", "rejected", "Invalid event JSON or framing")
                     if result is not last_emitted:

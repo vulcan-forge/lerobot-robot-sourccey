@@ -74,6 +74,7 @@ class Sourccey(Robot):
         self.cameras = make_cameras_from_configs(config.cameras)
         # Cameras are treated as best-effort: startup should not fail if a camera fails to connect/read.
         self._connected_cameras: set[str] = set()
+        self._camera_health: dict[str, dict] = {}
 
         self.dc_motors_controller = PWMDCMotorsController(
             motors=self.config.dc_motors,
@@ -164,6 +165,9 @@ class Sourccey(Robot):
     def connect(self, calibrate: bool = True) -> None:
         self.left_arm.connect(calibrate)
         self.right_arm.connect(calibrate)
+        # configure() leaves both buses untorqued. Keep software state in sync.
+        self.untorque_left_prev = True
+        self.untorque_right_prev = True
 
         self._z_hardware_available = True
         try:
@@ -345,7 +349,9 @@ class Sourccey(Robot):
             for cam_key in self.cameras.keys():
                 try:
                     start = time.perf_counter()
-                    obs_dict[cam_key] = self.cameras[cam_key].read_latest()
+                    camera = self.cameras[cam_key]
+                    obs_dict[cam_key] = camera.read_latest() if hasattr(camera, "read_latest") else camera.async_read()
+                    self._camera_health[cam_key] = {"healthy": True}
                     dt_ms = (time.perf_counter() - start) * 1e3
                     logger.debug(f"{self} read {cam_key}: {dt_ms:.1f}ms")
                 except Exception as e:
@@ -353,7 +359,10 @@ class Sourccey(Robot):
                     h = int(self.config.cameras[cam_key].height)
                     w = int(self.config.cameras[cam_key].width)
                     obs_dict[cam_key] = np.zeros((h, w, 3), dtype=np.uint8)
-                    logger.warning(f"Camera '{cam_key}' read failed: {e}. Using black frame.")
+                    previous = self._camera_health.get(cam_key)
+                    self._camera_health[cam_key] = {"healthy": False, "error": str(e)[:200]}
+                    if previous is None or previous.get("healthy"):
+                        logger.warning(f"Camera '{cam_key}' read failed: {e}. Using black frame.")
 
             dt_ms = (time.perf_counter() - start) * 1e3
             logger.debug(f"{self} get_observation took: {dt_ms:.1f}ms")
@@ -365,6 +374,9 @@ class Sourccey(Robot):
 
     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
         try:
+            if action.get("stop_motion"):
+                self.stop_motion()
+                return {"stop_motion": True}
             # Apply per-arm untorque flags automatically
             action = self.apply_untorque_flags(action)
 
@@ -444,6 +456,8 @@ class Sourccey(Robot):
                 self.left_arm.bus.disable_torque()
             action = {k: v for k, v in action.items() if not k.startswith("left_")}
         elif "untorque_left" in action and self.untorque_left_prev:
+            present = self.left_arm.bus.sync_read("Present_Position")
+            self.left_arm.bus.sync_write("Goal_Position", present)
             self.left_arm.bus.enable_torque()
 
         # Right arm handling
@@ -452,6 +466,8 @@ class Sourccey(Robot):
                 self.right_arm.bus.disable_torque()
             action = {k: v for k, v in action.items() if not k.startswith("right_")}
         elif "untorque_right" in action and self.untorque_right_prev:
+            present = self.right_arm.bus.sync_read("Present_Position")
+            self.right_arm.bus.sync_write("Goal_Position", present)
             self.right_arm.bus.enable_torque()
 
         # Update state
@@ -468,6 +484,30 @@ class Sourccey(Robot):
     def stop_base(self):
         self.dc_motors_controller.set_velocities({"front_left": 0, "front_right": 0, "rear_left": 0, "rear_right": 0})
         self._last_base_goal_vel = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+
+    def stop_motion(self) -> None:
+        """Stop base and lift while retaining arm holding torque."""
+        self.stop_base()
+        try:
+            self.z_actuator.stop_position_controller()
+        except Exception as exc:
+            logger.warning("Failed to stop lift controller: %s", exc)
+        for side, arm in (("left", self.left_arm), ("right", self.right_arm)):
+            if not getattr(self, f"untorque_{side}_prev"):
+                try:
+                    arm.bus.sync_write("Goal_Position", arm.bus.sync_read("Present_Position"))
+                except Exception as exc:
+                    logger.warning("Failed to hold %s arm during stop: %s", side, exc)
+
+    def control_capabilities(self) -> dict:
+        return {"motion_commands": True, "stop_motion": True, "command_expiry": True,
+                "base_ready": self._z_hardware_available,
+                "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
+                "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],
+                "gripper_range": [0, 100],
+                "arms": {side: {"ready": arm.is_connected and arm.is_calibrated,
+                                "torque_enabled": not getattr(self, f"untorque_{side}_prev")}
+                         for side, arm in (("left", self.left_arm), ("right", self.right_arm))}}
 
     def disable_arm_torque(self) -> None:
         """

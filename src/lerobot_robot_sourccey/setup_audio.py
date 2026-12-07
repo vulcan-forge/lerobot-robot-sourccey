@@ -218,7 +218,7 @@ def configure_robot_audio(*, print_status: Callable[[str], None], dry_run: bool 
             "robot_id": "sourccey",
             "profile_id": "sourccey-audio-v3",
             "text_to_speech_speakers": ["speaker"],
-            "max_duration_ms": 15000,
+            "max_duration_ms": 60000,
             "max_recording_ms": 10000,
             "queue_size": 4,
             "ledger_path": str(state_root / "requests.sqlite"),
@@ -229,6 +229,7 @@ def configure_robot_audio(*, print_status: Callable[[str], None], dry_run: bool 
                 "microphone_devices": {"microphone": "default"},
                 "playback_files": {},
                 "tts_voice": "en-us",
+                "tts_words_per_minute": 115,
                 "recording_root": str(state_root),
             },
         }

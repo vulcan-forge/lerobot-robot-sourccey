@@ -46,6 +46,10 @@ message SourcceyRobotState {
 
     // Wire protocol spoken by the host that produced this observation.
     uint32 protocol_version = 6;
+
+    // Optional bounded telemetry.v1 JSON (LiDAR, IMU, battery and capabilities).
+    // Old clients ignore this additive field. Motor/camera fields are unchanged.
+    string telemetry_json = 7;
 }
 
 // Presence-safe Sourccey robot action patch.
@@ -74,4 +78,12 @@ message SourcceyRobotAction {
 
     // Must match the host's supported protocol version.
     uint32 protocol_version = 8;
+
+    // Stop base and lift without releasing arm holding torque.
+    // Applied only when update_fields contains "stop_motion".
+    bool stop_motion = 9;
+
+    // Optional motor command deadline on the host wall clock. Zero preserves
+    // existing LeRobot clients. New remote UI commands always set a short lease.
+    uint64 expires_at_unix_ms = 10;
 }

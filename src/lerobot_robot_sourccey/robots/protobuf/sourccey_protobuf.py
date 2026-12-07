@@ -1,4 +1,6 @@
 import logging
+import json
+import math
 from typing import Any
 
 import cv2
@@ -32,7 +34,7 @@ _BASE_VELOCITY_FIELDS = {
     "theta.vel": "theta_vel",
 }
 _BASE_POSITION_FIELDS = {"z.pos": "z_pos"}
-_CONTROL_FIELDS = ("untorque_left", "untorque_right")
+_CONTROL_FIELDS = ("untorque_left", "untorque_right", "stop_motion")
 _ACTION_FIELDS = {
     **_LEFT_ARM_FIELDS,
     **_RIGHT_ARM_FIELDS,
@@ -58,6 +60,11 @@ class SourcceyProtobuf:
             robot_action = sourccey_pb2.SourcceyRobotAction()
             robot_action.protocol_version = PROTOCOL_VERSION
 
+            for key, value in action.items():
+                if key in _CONTROL_FIELDS and type(value) is not bool:
+                    raise ValueError(f"{key} must be boolean")
+                if key in _ACTION_FIELDS and key not in _CONTROL_FIELDS and (isinstance(value, bool) or not math.isfinite(float(value))):
+                    raise ValueError(f"{key} must be finite")
             update_fields = [key for key in _ACTION_FIELDS if key in action]
             robot_action.update_fields.extend(update_fields)
 
@@ -96,6 +103,8 @@ class SourcceyProtobuf:
             if "untorque_right" in action:
                 robot_action.untorque_right = bool(action["untorque_right"])
 
+            if "stop_motion" in action:
+                robot_action.stop_motion = action["stop_motion"]
             return robot_action
 
         except ImportError as e:
@@ -150,6 +159,12 @@ class SourcceyProtobuf:
                     camera.image_data = encoded_img.tobytes()
                     msg.cameras.append(camera)
 
+            telemetry = observation.get("telemetry")
+            if telemetry is not None:
+                encoded = json.dumps(telemetry, allow_nan=False, separators=(",", ":"))
+                if len(encoded.encode()) > 131072:
+                    raise ValueError("Telemetry exceeds 128 KiB")
+                msg.telemetry_json = encoded
             return msg
 
         except ImportError as e:
@@ -209,6 +224,11 @@ class SourcceyProtobuf:
             if "untorque_right" in update_fields:
                 action["untorque_right"] = bool(action_msg.untorque_right)
 
+            if "stop_motion" in update_fields:
+                action["stop_motion"] = action_msg.stop_motion
+            for key, value in action.items():
+                if key not in _CONTROL_FIELDS and not math.isfinite(value):
+                    raise ValueError(f"{key} must be finite")
             return action
 
         except ImportError as e:
@@ -250,6 +270,11 @@ class SourcceyProtobuf:
 
             # Z position (linear actuator)
             observation["z.pos"] = robot_state.base_position.z_pos
+
+            if robot_state.telemetry_json and len(robot_state.telemetry_json.encode()) <= 131072:
+                telemetry = json.loads(robot_state.telemetry_json)
+                if isinstance(telemetry, dict) and telemetry.get("schema_version") == 1:
+                    observation["telemetry"] = telemetry
 
             # Process cameras from the cameras list
             for camera in robot_state.cameras:
