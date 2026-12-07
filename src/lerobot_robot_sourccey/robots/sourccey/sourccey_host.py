@@ -22,7 +22,6 @@ import zmq
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .modules.host import silence_camera_warnings_for_host
 from .modules.imu import IMUReporter
-from .modules.events import EventChannel
 from .modules.relay import poll_relay, start_relay, stop_relay
 from .sourccey import Sourccey
 
@@ -47,10 +46,7 @@ class SourcceyHost:
         if config.events.enabled:
             port = config.port_zmq_events if config.port_zmq_events is not None else config.port_zmq_text_in
             try:
-                self.event_channel = EventChannel(
-                    f"tcp://{config.events.bind_host}:{port}", config.events.policy(),
-                    ledger_path=config.events.ledger_path, queue_size=config.events.queue_size,
-                )
+                self.event_channel = config.events.channel(port)
                 self.event_channel.start()
             except Exception:
                 self.disconnect()

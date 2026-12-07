@@ -1,0 +1,158 @@
+"""Linux audio adapter. Only explicit start() can launch the supervised worker."""
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import signal
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from .artifacts import AudioArtifacts
+from .runtime import _identifier
+
+
+@dataclass
+class LocalAudioConfig:
+    playback_allowed: bool = False
+    microphone_allowed: bool = False
+    speaker_devices: dict[str, str] = field(default_factory=dict)
+    microphone_devices: dict[str, str] = field(default_factory=dict)
+    # Trusted artifact IDs to absolute PCM16 WAV filenames; never supplied by events.
+    playback_files: dict[str, str] = field(default_factory=dict)
+    tts_voice: str = "en-us"
+    espeak_binary: str = "espeak-ng"
+    aplay_binary: str = "aplay"
+    arecord_binary: str = "arecord"
+    recording_root: str = ""
+
+    def __post_init__(self):
+        if type(self.playback_allowed) is not bool or type(self.microphone_allowed) is not bool:
+            raise ValueError("Host permissions must be booleans")
+        for mapping in (self.speaker_devices, self.microphone_devices, self.playback_files):
+            if not isinstance(mapping, dict) or any(not _identifier(k) or not isinstance(v, str) or not v or len(v) > 4096 for k, v in mapping.items()):
+                raise ValueError("Invalid trusted audio device/artifact mapping")
+        if not isinstance(self.tts_voice, str) or not self.tts_voice or self.tts_voice.startswith("-") or len(self.tts_voice) > 128:
+            raise ValueError("Invalid TTS voice")
+        for binary in (self.espeak_binary, self.aplay_binary, self.arecord_binary):
+            if not isinstance(binary, str) or not binary or len(binary) > 4096:
+                raise ValueError("Invalid audio executable")
+
+
+class LocalAudioExecutor:
+    """All synthesis/device I/O happens in a separate supervised process.
+
+    The worker watches a parent-owned pipe, kills its player on EOF, and holds
+    an exclusive file lock. Cancellation kills the entire worker process group.
+    One recording_root must be shared by every adapter for these audio devices.
+    """
+
+    def __init__(self, config, session_id, *, popen=subprocess.Popen):
+        if not sys.platform.startswith("linux"):
+            raise ValueError("Local audio requires Linux/ALSA")
+        if not config.recording_root or not Path(config.recording_root).is_absolute():
+            raise ValueError("Configure an absolute private recording_root")
+        for devices in (config.speaker_devices, config.microphone_devices):
+            if any(not isinstance(v, str) or not v or len(v) > 128 for v in devices.values()):
+                raise ValueError("Invalid trusted ALSA device")
+        self.config = config
+        self.artifacts = AudioArtifacts(config.recording_root, session_id)
+        self.lock_path = self.artifacts.root / ".audio.lock"
+        self.work_root = self.artifacts.root / ".work"
+        if self.work_root.is_symlink():
+            raise ValueError("Audio working directory cannot be a symlink")
+        self.work_root.mkdir(exist_ok=True, mode=0o700)
+        self.popen = popen
+        self.process = None
+        self.directory = None
+        self.command = None
+        self.completion = None
+        if self._unlocked():
+            # Exactly one service owns this root. Retired tasks are never replayed.
+            for path in self.work_root.glob("task-*"):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+
+    def _unlocked(self):
+        import fcntl
+
+        with self.lock_path.open("a+b") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def start(self, command):
+        if self.process is not None:
+            raise RuntimeError("Audio worker already active")
+        operation = command["operation"]
+        capture = operation == "record_microphone"
+        if not (self.config.microphone_allowed if capture else self.config.playback_allowed):
+            raise ValueError("Audio direction is disabled in host configuration")
+        if capture:
+            self.artifacts.check_capacity()
+        devices = self.config.microphone_devices if capture else self.config.speaker_devices
+        device = devices[command["device_id"]]
+        self.directory = tempfile.TemporaryDirectory(prefix="task-", dir=self.work_root)
+        folder = Path(self.directory.name)
+        task = dict(command=command, device=device, voice=self.config.tts_voice,
+                    espeak=self.config.espeak_binary, aplay=self.config.aplay_binary,
+                    arecord=self.config.arecord_binary, lock_path=str(self.lock_path))
+        if operation == "play_audio":
+            task["source"] = str(Path(self.config.playback_files[command["artifact_id"]]).resolve(strict=True))
+        (folder / "task.json").write_text(json.dumps(task), encoding="utf-8")
+        self.command = dict(command)
+        self.completion = None
+        # No shell and no event text in argv. The open pipe is the parent's lease.
+        self.process = self.popen([sys.executable, "-m", __package__ + ".worker", str(folder)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def poll(self):
+        if self.process is None:
+            raise RuntimeError("No active audio worker")
+        code = self.process.poll()
+        if code is None:
+            return None
+        if code != 0:
+            # The worker itself might have crashed while a child was playing.
+            # Kill the process group before releasing its handle.
+            if not self.cancel():
+                raise RuntimeError("Crashed audio worker could not be stopped")
+            return "failed"
+        folder = Path(self.directory.name)
+        result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+        if result != {"completed": True}:
+            raise ValueError("Invalid audio worker completion")
+        if self.command["operation"] == "record_microphone":
+            self.completion = self.artifacts.save(folder / "audio.wav")
+        self._cleanup()
+        return "completed"
+
+    def result(self):
+        return self.completion
+
+    def _cleanup(self):
+        if self.process is not None and self.process.stdin:
+            self.process.stdin.close()
+        self.process = None
+        if self.directory is not None:
+            self.directory.cleanup()
+            self.directory = None
+
+    def cancel(self):
+        if self.process is not None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                self.process.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                return False
+        self._cleanup()
+        # Also refuse to start if a prior worker still owns the device lease.
+        return self._unlocked()

@@ -1,155 +1,219 @@
 # Independent audio events
 
-The existing Protobuf motor PUSH/PULL path uses **5555**, and observations use
-**5556**. Their framing, conflation and 30 Hz loop are unchanged. **5557** is now
-an opt-in bidirectional JSON event channel. The unused 5558 and 5559 settings
-have been removed; no text-output port or PCM stream is implemented.
+Motor commands still use **5555** and Protobuf observations still use **5556**.
+Their framing, conflation, and 30 Hz loop are unchanged. **5557** carries
+bidirectional audio events, acknowledgments, and recorded audio downloads. The
+unused 5558 and 5559 settings have been removed.
 
-The implementation was reviewed against `robot-harness/schemas/AUDIO_EVENTS.md`,
+## What is implemented
+
+- `speak_text`: synthesize literal text locally with eSpeak NG, then play the
+  generated PCM16 WAV through a configured ALSA speaker.
+- `play_audio`: play a trusted, configured WAV artifact by opaque ID.
+- `stop_playback`: cancel active and queued playback for a speaker.
+- `record_microphone`: explicitly record a bounded PCM16 WAV clip at 16 kHz mono.
+- `stop_recording`: cancel active and queued capture for a microphone, discarding
+  partial audio. To retain a clip, let its requested duration complete.
+- `get_audio`: retrieve a recording in resumable 4096-byte chunks over 5557.
+- `set_audio_enabled`: independently enable/disable playback and microphone input.
+- `audio_status`: read host permissions, switches, and executor availability.
+
+There is no continuous listening, automatic speech detection, transcription,
+cloud TTS, or implicit recording when the robot speaks. The computer can apply
+speech recognition to the downloaded WAV. One playback or capture runs at a
+time, preventing this service from recording its own concurrent speech.
+
+The local backend uses documented [eSpeak NG file/WAV options](https://github.com/espeak-ng/espeak-ng/blob/master/src/espeak-ng.1.ronn)
+and [ALSA recording/playback utilities](https://github.com/alsa-project/alsa-utils/blob/master/aplay/aplay.c).
+The `PlaybackExecutor` interface remains available for another trusted local TTS
+backend. No commands or voices are chosen by incoming events.
+
+## Start an audio service without the motor host
+
+The standalone `sourccey-audio` process opens no motor, camera, or sensor
+connection. Install the package on Sourccey's Linux computer and install the
+system utilities `alsa-utils` and `espeak-ng`. Copy and edit
+[the example configuration](../../examples/audio-service.json):
+
+1. Set the active `session_id`, `robot_id`, and `profile_id` used by the controller.
+2. Replace both storage paths with private absolute paths writable by the service
+   user. `ledger_path` must be persistent, never `:memory:` with a local executor.
+3. Set the ALSA speaker and microphone mappings for this robot. `default` is only
+   an example; it may refer to a different device on a particular machine.
+4. Set `enabled` to true to open the channel. Set `playback_allowed` and/or
+   `microphone_allowed` to true only for the directions this deployment permits.
+
+```bash
+sourccey-audio --config /absolute/path/audio-service.json
+```
+
+The example is disabled by default. Even with host permissions enabled,
+**both runtime switches start off**. Enabling microphone input permits explicit
+record requests; it does not start listening. Runtime switches survive client
+reconnects, and reset to off on service restart. No recordings or speech replay
+on startup.
+
+Use exactly one audio service for a device and storage root. Alternatively,
+configure `SourcceyHostConfig.events.local_audio` and let the existing host own
+5557. Do not enable both listeners. The host still defaults to events disabled.
+`port_zmq_events` overrides the port; when it is `None`, the legacy
+`port_zmq_text_in` value (5557) names this same bidirectional channel.
+
+Bindings default to loopback. For another computer, use an authenticated tunnel
+or equivalent access control. This transport supplies no authentication or
+encryption; session IDs are not credentials. The WebSocket motor relay does not
+forward events. For example, a separately configured SSH tunnel can expose the
+robot's loopback 5557 to the controller's loopback 5557.
+
+## Controller usage
+
+A client sends an operation name as the event code, with its arguments and a
+stable request ID. Builders return an event without sending it, so the caller
+can retain the exact payload for retries:
+
+```python
+from lerobot_robot_sourccey.robots.sourccey.modules.events import AudioClient
+
+client = AudioClient("tcp://127.0.0.1:5557", session_id="demo-session",
+                     robot_id="sourccey", profile_id="sourccey-audio-v3")
+enable = client.set_enabled("enable-1", playback=True, microphone=True)
+client.send(enable)
+# Receive the completed acknowledgment before submitting work.
+
+speech = client.speak_text("greeting-1", "Hello, I am Sourccey.")
+client.send(speech)
+# client.recv(timeout_ms) yields queued, playing, then a terminal result.
+
+recording = client.record_microphone("capture-1", duration_ms=3000)
+# Send after speech completes; retrieve result["audio"] on completion.
+# Close the client when finished.
+```
+
+Keep this client on its own caller thread, separate from motor traffic.
+`send()` is nonblocking and may raise `zmq.Again` while disconnected/full.
+Timeouts are uncertain outcomes. Reconnect and retry the entire original event
+with its original ID, not a new ID. The client does not retry automatically.
+
+The [controller example](../../examples/audio_events.py) provides explicit CLI
+commands, bounded waiting, safe retries during one invocation, and recording
+integrity checks. For a configured service and tunnel:
+
+```bash
+python examples/audio_events.py --session demo-session status
+python examples/audio_events.py --session demo-session enable --playback --microphone
+python examples/audio_events.py --session demo-session speak "Hello, I am Sourccey."
+python examples/audio_events.py --session demo-session record --duration-ms 3000 --output heard.wav
+python examples/audio_events.py --session demo-session stop-playback
+python examples/audio_events.py --session demo-session stop-recording
+python examples/audio_events.py --session demo-session disable
+```
+
+Each `enable` command specifies both switches: omitting one turns that direction
+off. A disable cancels its queued and active work immediately and prevents new
+work. Disabling microphone input also prevents recording downloads, including
+retries of previously successful chunk requests. It does not erase recordings
+already saved or delivered to a computer. A retry of an old switch/status
+request returns its original result snapshot; use a new ID to change/read current
+state. Host permissions cannot be elevated by remote enable events.
+
+## Contracts and transfer
+
+The [schema-2 output contract](../../src/lerobot_robot_sourccey/robots/sourccey/modules/events/audio-event.schema.json)
+was reviewed against `robot-harness/schemas/AUDIO_EVENTS.md`,
 `audio-event.schema.json`, and `src/audio_events.rs` in the sibling `llm-test`
-repository. A copy of the proposed
-[event schema](../../src/lerobot_robot_sourccey/robots/sourccey/modules/events/audio-event.schema.json)
-ships with this package. Results match the harness's `AudioEventResult` fields.
-The runtime adds artifact authorization and rejects unpaired Unicode surrogates.
+repository. Existing schema-2 output requests and result fields are preserved.
+The new input/control/transfer operations use a separate local
+[schema-3 extension](../../src/lerobot_robot_sourccey/robots/sourccey/modules/events/audio-event-v3.schema.json);
+the harness has not been changed to emit or validate this extension.
 
-## Configuration and current limits
-
-`SourcceyHostConfig.events.enabled` defaults to `False`; current host startup
-continues to bind just the original two ports. To enable events in a configured
-host, supply the trusted active session, robot and profile IDs, authorized
-speakers, and optionally an explicit subset of TTS speakers. Set
-`port_zmq_events` to override the event port; when it is `None`, the legacy
-`port_zmq_text_in` value (default 5557) is used. This alias names the same
-bidirectional channel; it does not open a second port.
-
-`EventChannelConfig` also provides `artifact_ids`, `max_duration_ms`,
-`queue_size` (four pending events by default), and `ledger_path`. Nothing in an
-incoming event can change these trusted settings. Artifacts are opaque IDs,
-never URLs or filesystem paths. Backend, voice, artifact resolution, and device
-routing must be configured by a trusted executor.
-
-**No production TTS or playback executor is included or wired into the host.**
-An enabled host validates the contract and explicitly rejects `speak_text` and
-`play_audio` as executor unavailable. It never acknowledges these as completed.
-`stop_playback` cancels this channel's queued/active work for its named speaker;
-with no work or executor, it completes as an idle stop. It does not claim to
-control unrelated audio applications or capture a microphone.
-
-The channel defaults to `127.0.0.1`. It supplies no authentication or encryption.
-Remote deployment requires an authenticated tunnel or equivalent access control;
-session IDs identify requests and are not credentials. The WebSocket relay still
-carries only its existing motor/observation traffic; events are not implicitly
-forwarded through it.
-
-## Wire protocol
-
-Use a ZeroMQ **DEALER** client connected to the host's **ROUTER** on 5557. Send
-one UTF-8 JSON frame per event, without a REQ delimiter. The server returns one
-JSON frame per result. Each socket has send/receive high-water marks of 32;
-messages are limited to 16384 bytes and sockets never use `CONFLATE`. Malformed
-JSON, duplicate JSON keys, unknown fields, and invalid policy values are rejected.
-Oversized messages may be disconnected by ZeroMQ before application validation.
-
-For example, send this complete event once, independently of motor updates:
+Use a ZeroMQ DEALER connecting to the host's ROUTER. Each event and each result
+is one UTF-8 JSON frame, without a REQ delimiter. Events have these fields:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "kind": "audio_event",
-  "request_id": "speech-0001",
+  "request_id": "capture-1",
   "session_id": "demo-session",
-  "robot_id": "demo-robot",
-  "profile_id": "synthetic-speech-v2",
+  "robot_id": "sourccey",
+  "profile_id": "sourccey-audio-v3",
   "ttl_ms": 2000,
   "command": {
-    "operation": "speak_text",
-    "device_id": "speaker",
-    "text": "Hello world",
-    "max_duration_ms": 3000
+    "operation": "record_microphone",
+    "device_id": "microphone",
+    "duration_ms": 3000,
+    "max_duration_ms": 5000
   }
 }
 ```
 
-`play_audio` replaces `text` with an authorized `artifact_id` and keeps
-`max_duration_ms`. `stop_playback` has only `operation` and `device_id` in its
-command. Every stop has its own request ID and the same envelope fields.
+`ttl_ms` bounds latest start from first receipt, never renewed by retries.
+`max_duration_ms` includes synthesis/capture, playback, and processing. Capture
+must leave a processing margin above `duration_ms`. Recording duration defaults
+to a 10-second policy cap; all processing budgets are at most 60 seconds.
 
-Results have exactly these fields:
+Results retain `request_id`, `session_id`, `status`,
+`recorded_at_monotonic_ms`, and `detail`. Output uses `queued`, `playing`, and
+terminal statuses `completed`, `failed`, `cancelled`, `expired`, `rejected`, or
+`unknown`. Capture uses `recording` in place of `playing`. Completion means a
+successful utility exit and validated full output, not proof of audibility.
+Receiver monotonic timestamps are not comparable across reboots.
 
-```json
-{
-  "request_id": "speech-0001",
-  "session_id": "demo-session",
-  "status": "queued",
-  "recorded_at_monotonic_ms": 123456,
-  "detail": "Accepted"
-}
-```
+A completed capture additionally includes `audio` with `artifact_id`,
+`encoding` (`wav_pcm_s16le`), `sample_rate_hz`, `channels`, `frames`, `size_bytes`,
+and `sha256`. Send `get_audio` with that `artifact_id` and an integer `offset`
+starting at zero. Its completed result includes `chunk` with `artifact_id`,
+`offset`, `next_offset`, `size_bytes`, `eof`, `encoding: "base64"`, and `data`.
+Decode the chunk and continue at `next_offset` until `eof`; verify the final byte
+count and SHA-256. Each distinct offset uses a distinct request ID; a lost reply
+can be recovered by retrying the identical chunk request. Arbitrary filenames,
+URLs, and recordings from other sessions cannot be downloaded.
 
-The timestamp belongs to the receiver's monotonic clock. It is not wall time
-and should not be compared across reboots. A malformed identity receives an
-uncorrelated `rejected` result with empty request/session IDs.
+State/control results additionally include `audio_state`, with host permissions,
+runtime switches, executor availability, and the uncertainty fence. Without an
+executor, output requests remain explicitly rejected.
 
-The standalone `EventClient` exposes nonblocking `send(event)`,
-`recv(timeout_ms)`, and `close()`. Keep it on its own caller thread, separate
-from motor updates. A send can raise `zmq.Again` while disconnected or full;
-the caller retains the event and request ID. There are no automatic retries.
+## Bounds, cancellation, and recovery
 
-## Receiver behavior
+The scheduler runs on its own thread; local synthesis and device I/O run in a
+supervised subprocess. Queue size defaults to four pending jobs, with explicit
+overflow rejection. Stops and switches bypass that queue. Pending expiry is
+checked while another job is active and again at dequeue. One job runs at a time.
 
-- The ledger keys requests by `(session_id, request_id)` before enqueueing.
-  An identical retry returns the latest stored result; changed content with the
-  same ID is rejected. JSON object key ordering does not affect identity.
-- Accepted events report `queued`, then `playing` (processing, including
-  synthesis), then `completed`, `failed`, `cancelled`, or `unknown`. Pending
-  work can instead become `expired`. Acknowledgment is not completion, and
-  completion is not proof of audibility.
-- TTL is a latest-start budget measured from first receipt. Retries cannot
-  renew it. Pending work expires even while other work is playing, and expiry
-  is checked again before start. The processing deadline covers both synthesis
-  and playback. Reaching it cancels execution and cannot produce completion.
-- One event runs at a time across speakers. A full pending queue explicitly
-  rejects additional playback. Stops bypass that queue and cancel pending work
-  and current playback for the named speaker. Stops do not overlap another
-  playback or restart it. Retrying an old stop does not cancel newer work.
-- Failed or unconfirmed cancellation produces `unknown` and disables further
-  execution. Pending work is failed or cancelled; it is never silently replayed.
-- A dedicated worker owns the socket, ledger and scheduler, independent of the
-  motor loop. Results are best effort on the socket. If disconnected or full,
-  the authoritative latest result remains in the ledger; reconnect and retry
-  the **entire original event with the same ID** to recover it. A retry changes
-  the notification route to that client connection. Missing an acknowledgment
-  does not prove playback failed.
+Socket send/receive high-water marks are 32 and messages are limited to 16384
+bytes. No event socket uses conflation. Oversized messages may be disconnected
+by ZeroMQ; other invalid frames/fields/identities receive rejection. Chunk replies
+fit in the existing message limit and outgoing results never block motor work.
 
-The default in-memory ledger survives reconnects during one worker lifetime.
-An `EventChannel` with an injected executor requires a file-backed SQLite
-ledger. Use a private writable path and exactly one worker per ledger/device.
-Keep the ledger across process restarts. Pending/playing entries become
-`unknown` on startup and are never automatically replayed. Before new work
-can execute, the adapter must confirm cancellation of any orphaned player;
-otherwise execution stays disabled. Unknown results remain unknown even after
-successful reconciliation. Cross-crash exactly-once playback is not guaranteed.
+Request IDs are ledgered before execution. Identical retries return the latest
+result without replaying sound or recording again. Conflicting payloads are
+rejected. Notifications are best effort; recover the authoritative result through
+an identical retry. A reconnect updates that request's notification route.
 
-Do not evict IDs during an active session. Ledger retention and archiving are
-operator responsibilities after a session is retired; disk errors stop the
-event worker and are logged, without touching motor control. A caller must
-treat a missing result as uncertain. Rotate sessions explicitly in trusted
-configuration, never from a model-supplied event.
+The worker bounds WAV files at 2 MB, checks PCM16 format and exact capture frame
+counts, and includes synthesis in the deadline. It does not truncate long speech
+and report success. Cancellation kills the worker process group and discards
+partial capture. A parent-owned pipe lets an orphaned worker detect controller
+exit and stop its child. A file lock prevents overlapping workers using the same
+storage root. Unconfirmed cancellation disables further execution and reports
+`unknown`; it never becomes a false success.
 
-## Executor integration and offline validation
+The persistent ledger marks interrupted queued/playing/recording requests
+`unknown` after restart. They are never automatically replayed. Old unknown
+outcomes remain unknown even after device reconciliation. Request IDs alone do
+not guarantee cross-crash exactly-once playback. Use one service per ledger and
+storage root; do not evict IDs during an active session.
 
-`PlaybackExecutor` is an injection interface, not an implemented player.
-Its `start`, `poll`, and `cancel` methods must return promptly. A future adapter
-must supervise a cancellable process, authorize artifact resolution, treat text
-literally, enforce processing deadlines, report synthesis/playback errors, and
-confirm that cancellation stops all output it owns, including orphaned players
-after restart. `poll()` reports completion only for full successful output.
-Blocking synthesis or playback in these methods would delay stops and deadlines
-and violates the interface. The scheduler requests cancellation at the deadline;
-the executor must enforce that deadline at its process/device boundary too.
+Recordings are private files under their session directory. Storage defaults to
+128 clips or 64 MB across sessions, reserves the maximum clip size before capture,
+and rejects full storage without silently deleting clips. Retire old recordings
+and ledger entries explicitly after retiring their sessions. Temporary task files
+are cleaned on completion/cancellation and stale tasks on a subsequent startup
+when no worker holds the device lock. Persistent disk errors stop the event worker
+and are logged; they do not touch motor control.
 
-`tests/test_audio_events.py` uses only fake executors, a fake clock, temporary
-ledgers, and ephemeral loopback sockets. It does not start `sourccey-host`,
-connect to a robot, synthesize speech, or play audio.
+Offline tests use fake processes, temporary files/ledgers, and ephemeral loopback
+sockets. Hardware playback/capture still needs commissioning on the configured
+robot before deployment.
 
 Return to [control systems](README.md).

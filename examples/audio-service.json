@@ -1,0 +1,22 @@
+{
+  "enabled": false,
+  "bind_host": "127.0.0.1",
+  "port": 5557,
+  "session_id": "replace-with-active-session",
+  "robot_id": "sourccey",
+  "profile_id": "sourccey-audio-v3",
+  "text_to_speech_speakers": ["speaker"],
+  "max_duration_ms": 15000,
+  "max_recording_ms": 10000,
+  "queue_size": 4,
+  "ledger_path": "/home/robot/.local/state/sourccey/audio/requests.sqlite",
+  "local_audio": {
+    "playback_allowed": false,
+    "microphone_allowed": false,
+    "speaker_devices": {"speaker": "default"},
+    "microphone_devices": {"microphone": "default"},
+    "playback_files": {},
+    "tts_voice": "en-us",
+    "recording_root": "/home/robot/.local/state/sourccey/audio"
+  }
+}

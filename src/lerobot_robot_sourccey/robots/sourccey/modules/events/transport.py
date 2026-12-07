@@ -8,6 +8,7 @@ import threading
 import zmq
 
 from .runtime import AudioEventReceiver, AudioPolicy
+from .executor import LocalAudioConfig, LocalAudioExecutor
 
 
 @dataclass
@@ -23,11 +24,31 @@ class EventChannelConfig:
     max_duration_ms: int = 60000
     queue_size: int = 4
     ledger_path: str = ":memory:"
+    microphones: tuple[str, ...] = ()
+    max_recording_ms: int = 10000
+    local_audio: LocalAudioConfig | None = None
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise ValueError("Event enable setting must be a boolean")
+        if not isinstance(self.bind_host, str) or not self.bind_host:
+            raise ValueError("Configure an event bind host")
+        if type(self.queue_size) is not int or not 1 <= self.queue_size <= 64:
+            raise ValueError("Audio queue size must be between 1 and 64")
+        if not isinstance(self.ledger_path, str) or not self.ledger_path:
+            raise ValueError("Configure an audio ledger path")
 
     def policy(self):
+        audio = self.local_audio or LocalAudioConfig()
         return AudioPolicy(self.session_id, self.robot_id, self.profile_id,
-                           frozenset(self.speakers), frozenset(self.text_to_speech_speakers),
-                           frozenset(self.artifact_ids), self.max_duration_ms)
+                           frozenset(self.speakers or audio.speaker_devices), frozenset(self.text_to_speech_speakers),
+                           frozenset(self.artifact_ids or audio.playback_files), self.max_duration_ms,
+                           frozenset(self.microphones or audio.microphone_devices), self.max_recording_ms)
+
+    def channel(self, port=5557):
+        return EventChannel(f"tcp://{self.bind_host}:{port}", self.policy(),
+                            ledger_path=self.ledger_path, queue_size=self.queue_size,
+                            local_audio=self.local_audio)
 
 
 def _socket(context, kind):
@@ -55,10 +76,13 @@ class EventChannel:
     requires a trusted authenticated tunnel and server-owned session policy.
     """
 
-    def __init__(self, endpoint, policy, *, executor=None, ledger_path=":memory:", queue_size=4):
-        if executor is not None and ledger_path == ":memory:":
+    def __init__(self, endpoint, policy, *, executor=None, ledger_path=":memory:", queue_size=4, local_audio=None):
+        if (executor is not None or local_audio is not None) and ledger_path == ":memory:":
             raise ValueError("An event channel with an executor requires a persistent ledger")
+        if executor is not None and local_audio is not None:
+            raise ValueError("Configure one executor")
         self.endpoint = endpoint
+        self.local_audio = local_audio
         self.options = dict(policy=policy, executor=executor, ledger_path=ledger_path, queue_size=queue_size)
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -92,7 +116,21 @@ class EventChannel:
             send(receiver.route(result), result)
 
         try:
-            receiver = AudioEventReceiver(**self.options, emit=emit)
+            options = dict(self.options)
+            if self.local_audio is not None:
+                policy = options["policy"]
+                if (not policy.speakers <= self.local_audio.speaker_devices.keys()
+                        or not policy.microphones <= self.local_audio.microphone_devices.keys()
+                        or not policy.artifact_ids <= self.local_audio.playback_files.keys()):
+                    raise ValueError("Audio policy references unconfigured device/artifact mappings")
+                executor = LocalAudioExecutor(self.local_audio, options["policy"].session_id)
+                options.update(executor=executor, artifacts=executor.artifacts,
+                               playback_allowed=self.local_audio.playback_allowed,
+                               microphone_allowed=self.local_audio.microphone_allowed,
+                               playback_enabled=False, microphone_enabled=False)
+                if not executor.cancel():
+                    raise RuntimeError("Audio devices are owned by another worker")
+            receiver = AudioEventReceiver(**options, emit=emit)
             socket.bind(self.endpoint)
             self.endpoint = socket.getsockopt(zmq.LAST_ENDPOINT).decode()
             self._ready.set()
