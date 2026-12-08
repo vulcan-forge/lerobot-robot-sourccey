@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import time
 
+from google.protobuf.message import DecodeError
+
+from ....protobuf.generated import sourccey_pb2
 from ....protobuf.sourccey_protobuf import SourcceyProtobuf
 
 
@@ -9,23 +14,35 @@ class RelayCodec:
     def __init__(self) -> None:
         self._converter = SourcceyProtobuf()
 
-    def encode_action(self, command: dict[str, object]) -> tuple[bytes | None, str | None]:
-        raw_b64 = command.get("raw_protobuf_b64")
-        if isinstance(raw_b64, str) and raw_b64:
-            try:
-                return base64.b64decode(raw_b64), None
-            except Exception:
-                return None, "invalid_raw_protobuf_b64"
-
-        action = _action_from_command(command)
-        if action is None:
-            return None, "invalid_command_payload"
-
+    def encode_action(
+        self, command: dict[str, object]
+    ) -> tuple[bytes | None, str | None]:
         try:
-            proto = self._converter.action_to_protobuf(action)
+            raw_b64 = command.get("raw_protobuf_b64")
+            if isinstance(raw_b64, str) and raw_b64:
+                if len(raw_b64) > 90000:
+                    return None, "command_too_large"
+                payload = base64.b64decode(raw_b64, validate=True)
+                if len(payload) > 64 * 1024:
+                    return None, "command_too_large"
+                proto = sourccey_pb2.SourcceyRobotAction.FromString(payload)
+                self._converter.protobuf_to_action(proto)
+            else:
+                action = _action_from_command(command)
+                if not action:
+                    return None, "invalid_command_payload"
+                proto = self._converter.action_to_protobuf(action)
+            deadline = command.get("expires_at_unix_ms", proto.expires_at_unix_ms)
+            if type(deadline) is not int or deadline <= 0:
+                return None, "missing_command_deadline"
+            if proto.expires_at_unix_ms and proto.expires_at_unix_ms != deadline:
+                return None, "conflicting_command_deadline"
+            if not 0 < deadline - time.time() * 1000 <= 500:
+                return None, "expired_command"
+            proto.expires_at_unix_ms = deadline
             return proto.SerializeToString(), None
-        except Exception:
-            return None, "protobuf_encode_failed"
+        except (ValueError, TypeError, OverflowError, binascii.Error, DecodeError):
+            return None, "invalid_command_payload"
 
 
 def _action_from_command(command: dict[str, object]) -> dict[str, float | bool] | None:

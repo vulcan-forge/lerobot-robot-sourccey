@@ -1,6 +1,6 @@
 # Remote control and telemetry
 
-Sourccey 0.2.10 keeps the existing LeRobot ports: **5555** accepts presence-safe
+Sourccey 0.2.11 keeps the existing LeRobot ports: **5555** accepts presence-safe
 Protobuf motor patches, **5556** sends Protobuf observations, and **5557** is the
 independent bidirectional ZeroMQ DEALER/ROUTER event channel. No 5558/5559 service
 is needed. A connection alone never requests movement or audio playback.
@@ -39,6 +39,9 @@ A send result confirms serialization/transport, **not execution or physical
 completion**. Observe the reported positions and cameras. The motion path uses
 latest state rather than a discrete event queue; audio request IDs do not apply.
 Use one observation consumer per robot: PUSH/PULL divides frames across consumers.
+
+See [the shared host runtime](04-host-runtime.md) for local/LAN/cloud ownership,
+command deadlines, disconnect behavior and the kiosk migration boundary.
 
 ## Wheel startup ramp
 

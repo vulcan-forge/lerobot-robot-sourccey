@@ -9,11 +9,11 @@ from ..websocket_relay.config import cloud_credentials_exist, cloud_credentials_
 if TYPE_CHECKING:
     from ..websocket_relay.manager import WebsocketRelayManager
 
-def start_relay(host_config: SourcceyHostConfig) -> WebsocketRelayManager | None:
+def start_relay(host_config: SourcceyHostConfig, *, mailbox=None) -> WebsocketRelayManager | None:
     try:
         from ..websocket_relay.manager import WebsocketRelayManager
 
-        relay = WebsocketRelayManager(host_config)
+        relay = WebsocketRelayManager(host_config, mailbox=mailbox)
         force_autostart = cloud_credentials_exist()
         relay.set_force_autostart(force_autostart)
         if force_autostart:

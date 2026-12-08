@@ -3,17 +3,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import traceback
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 import websockets
 
-from .bridge import WebsocketRelayBridge
 from .config import WebsocketRelayConfig
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Sourccey websocket relay.")
+    parser = argparse.ArgumentParser(description="Diagnose Sourccey WebSocket connectivity without robot control.")
     parser.add_argument(
         "--once",
         action="store_true",
@@ -27,7 +27,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--commands-only",
         action="store_true",
-        help="Run relay bridge with command forwarding only (disable observation uplink).",
+        help="Retired; run sourccey-host for robot control.",
     )
     return parser.parse_args()
 
@@ -137,6 +137,9 @@ def main() -> None:
     if args.ws_only and args.commands_only:
         raise SystemExit("--ws-only and --commands-only are mutually exclusive.")
 
+    if not (args.once or args.ws_only):
+        raise SystemExit("Use sourccey-host for control; relay diagnostics support --once or --ws-only")
+
     cfg = WebsocketRelayConfig.from_env()
     redacted_ws_url = _redact_ws_url(cfg.ws_url)
 
@@ -151,47 +154,13 @@ def main() -> None:
             "VULCAN_WEBSOCKET_RELAY_WS_BASE_URL (or legacy VULCAN_RELAY_WS_BASE_URL) to that host/IP."
         )
 
-    async def _runner() -> None:
-        backoff_s = cfg.connect_retry_backoff_s
-        max_backoff_s = max(cfg.connect_retry_backoff_s, cfg.connect_retry_max_backoff_s)
-        while True:
-            bridge = WebsocketRelayBridge(
-                cfg,
-                forward_observations=not args.commands_only,
-                forward_commands=True,
-            )
-            try:
-                mode = "commands_only" if args.commands_only else "full_bridge"
-                print(f"[{_utc_now()}] websocket_relay.connecting mode={mode} ws_url={redacted_ws_url}")
-                await bridge.run_forever()
-            except websockets.ConnectionClosed as exc:
-                print(
-                    f"[{_utc_now()}] websocket_relay.disconnected "
-                    f"session_id={cfg.websocket_relay_session_id} "
-                    f"robot_id={cfg.robot_id} "
-                    f"code={exc.code} reason={exc.reason or 'none'} reconnect_in_s=1.0"
-                )
-                await asyncio.sleep(1.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                print(
-                    f"[{_utc_now()}] websocket_relay.connect_failed "
-                    f"retry_in_s={backoff_s:.1f} error_type={type(exc).__name__} error={exc!r}"
-                )
-                await asyncio.sleep(backoff_s)
-                backoff_s = min(max_backoff_s, backoff_s * 2.0)
-            else:
-                # Unexpected normal exit; reconnect defensively after short delay.
-                await asyncio.sleep(1.0)
-            finally:
-                await bridge.close()
-
     if args.ws_only:
         asyncio.run(_run_ws_probe(cfg))
         return
-
-    asyncio.run(_runner())
+    raise SystemExit(
+        "Use sourccey-host for robot control. This relay entry supports only "
+        "--once and --ws-only diagnostics; it cannot bypass the host dispatcher."
+    )
 
 
 if __name__ == "__main__":

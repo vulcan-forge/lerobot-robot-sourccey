@@ -1,0 +1,70 @@
+# Shared host runtime
+
+Sourccey 0.2.11 uses one `host_runtime.run_session()` implementation for the
+standalone `sourccey-host` command and the robot kiosk. The package owns local
+keyboard mapping, LAN sockets, the WebSocket adapter, telemetry and device
+cleanup. The kiosk supervisor supplies an inherited control channel, status
+path and exclusive hardware lock. It has no motor loop or WebSocket client.
+
+The host defaults to remote mode. Local mode requires `--mode local --control-fd
+FD`; it opens no cameras or cloud connection. Both modes use the existing
+calibration without automatic calibration movement. Calibrate both arms before
+starting a session. Full kiosk setup creates `/run/sourccey-motion.lock` and
+sets device permissions. For an isolated non-robot test environment, supply an
+existing lock file with `--lock-path`; hosts sharing hardware must share that
+same lock. `--lock-fd` is reserved for a supervisor holding that exact lock.
+
+The startup ramp stays disabled by default. The desktop X/Y slew, speed levels,
+mecanum conversion and motor driver remain unchanged. Local release still stops
+hardware immediately. The mapper receives idle ticks without issuing movement,
+so rapid direction changes do not clear smoothing state.
+
+## Remote ownership and expiry
+
+Local and remote are separate explicit sessions. In remote mode, the first
+valid command claims the existing LAN transport or a specific cloud connection.
+The other source cannot take over or refresh its watchdog. LAN retains its
+trusted-network protocol and zero-deadline compatibility; it does not provide
+individual authentication for clients sharing that transport. Use one authorized
+workstation on an isolated robot LAN.
+
+The default watchdog is 500 ms. An arm-only command cannot refresh a previous
+base/lift lease. Invalid messages and WebSocket heartbeats do not refresh motion.
+Explicit stop, timeout, rejected hardware action or owning cloud connection loss
+ends the session. A new `sourccey-host` invocation is required; the kiosk presents
+an explicit start operation. Network reconnection cannot revive the old session.
+Before any source claims control, the relay may retry without authorizing motion.
+
+The shared runtime stops the robot before closing the relay, telemetry and
+devices, including on initialization failure and termination. The supervisor and
+standalone host use the same hardware lock. The supervisor restarts idle after a
+service failure; it does not restart the last hardware job.
+
+## WebSocket integration
+
+`WebsocketRelayBridge` requires host callbacks and cannot forward cloud commands
+into the LAN command socket. A bounded mailbox holds one command and one
+observation; old snapshots are replaced. The host serializes observation data
+once and gives independent copies to LAN and cloud, avoiding competing consumers.
+Only the hardware thread dispatches motor commands.
+
+Cloud `robot.command.v1` messages require a fresh positive integer
+`command.expires_at_unix_ms` on the robot's wall clock, up to 500 ms ahead
+(or the watchdog interval if shorter). For raw Protobuf, the existing deadline
+field can be embedded in the payload. JSON actions retain the current schema;
+only this deadline is newly required. For example, send `action: {"x.vel": 0.2}`
+with an estimated robot-time deadline 250 ms ahead. Use observation `host_time_ms`
+to estimate clock offset and account for network delay. Missing or expired
+deadlines are rejected instead of silently assigning a new deadline on receipt.
+Update existing cloud producers before using this version for cloud control.
+
+The host validates protocol, action fields, expiry and connection identity before
+dispatch. A command's lease lasts until its deadline or the watchdog, whichever
+comes first. `robot.action_ack.v1` now includes `stage: "queued"`: receipt is not
+execution or physical completion. The standalone relay entry supports `--once`
+and `--ws-only` diagnostics only; run `sourccey-host` for control.
+
+Regression tests exercise ownership, malformed/expired input, stale wheel
+leases during arm commands, lock exclusion, teardown, a real local WebSocket
+connection and relay cancellation. Physical Pi timing and cloud deployment
+compatibility still require commissioning.
