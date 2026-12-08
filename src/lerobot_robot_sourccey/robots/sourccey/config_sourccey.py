@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 from dataclasses import dataclass, field, fields
 
 from lerobot.cameras.configs import CameraConfig
@@ -95,6 +96,7 @@ class SourcceyConfig(RobotConfig):
 
     # Robot-side wheel startup ramp. Disable explicitly for direct PWM targets.
     wheel_soft_start_enabled: bool = True
+    wheel_soft_start_duration_s: float = 0.5
 
     # Z actuator runtime control. Calibration remains stored separately.
     z_adc_samples: int = 10
@@ -117,6 +119,14 @@ class SourcceyConfig(RobotConfig):
         super().__post_init__()
         if type(self.wheel_soft_start_enabled) is not bool:
             raise ValueError("wheel_soft_start_enabled must be a boolean")
+        duration = self.wheel_soft_start_duration_s
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration <= 0
+        ):
+            raise ValueError("wheel_soft_start_duration_s must be positive and finite")
 
 
 @dataclass

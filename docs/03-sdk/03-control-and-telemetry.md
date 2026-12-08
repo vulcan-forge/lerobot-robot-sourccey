@@ -1,6 +1,6 @@
 # Remote control and telemetry
 
-Sourccey 0.2.8 keeps the existing LeRobot ports: **5555** accepts presence-safe
+Sourccey 0.2.9 keeps the existing LeRobot ports: **5555** accepts presence-safe
 Protobuf motor patches, **5556** sends Protobuf observations, and **5557** is the
 independent bidirectional ZeroMQ DEALER/ROUTER event channel. No 5558/5559 service
 is needed. A connection alone never requests movement or audio playback.
@@ -42,36 +42,41 @@ Use one observation consumer per robot: PUSH/PULL divides frames across consumer
 
 ## Wheel startup ramp
 
-Version 0.2.7 limits wheel startup on the robot, after mecanum mixing and before
-PWM output. Holding a full-output request gives **20% immediately, 40% after one
-second, 60% after two, 80% after three, and 100% after four seconds**. Repeated
-motor packets do not restart the timer. Smaller targets are never raised to 20%.
+Version 0.2.9 enables a linear wheel startup ramp by default on the robot,
+after mecanum mixing and before PWM output. With regular command traffic, a
+full-output request starts at **0%, reaches 50% after 250 ms and 100% after
+500 ms**. A smaller target uses the same PWM increase rate: 10% takes 50 ms.
 All four wheel values are scaled together to preserve the requested direction.
+This replaces the previous initial 20% jump and four-second staircase; the new
+ramp reaches full output sooner, so battery behavior still needs measurement.
 
 Stopping, lower targets and watchdog stops take effect immediately. Stop/restart,
 reversal, a newly starting wheel or a gap of 500 ms in wheel-command traffic
-restarts the ramp. Unused time at a low target is not banked for a later jump.
-Only fresh commands can increase output; arm-only/lift-only commands cannot
-advance wheel acceleration. Lift and servo commands are otherwise unchanged.
+restarts the ramp from zero. Unused time at a low target is not banked for a
+later jump. Only fresh wheel commands can increase output; arm-only/lift-only
+commands cannot advance wheel acceleration. A delayed packet credits at most
+100 ms of acceleration, so sparse traffic can take longer than 500 ms to reach
+full output. Lift and servo commands are otherwise unchanged.
 
-The ramp is **enabled by default**. Version 0.2.8 makes this a robot configuration
-parameter, `SourcceyConfig.wheel_soft_start_enabled`:
+Configure the full-scale ramp duration in seconds (positive and finite):
 
 ```python
 from lerobot_robot_sourccey import Sourccey, SourcceyConfig
 
-robot = Sourccey(SourcceyConfig(id="sourccey", wheel_soft_start_enabled=False))
+robot = Sourccey(SourcceyConfig(id="sourccey", wheel_soft_start_duration_s=0.5))
 ```
 
-The standalone host exposes the same setting at startup:
+The standalone host exposes the same settings at startup:
 
 ```bash
-sourccey-host                         # enabled by default
-sourccey-host --wheel-soft-start       # explicitly enabled
-sourccey-host --no-wheel-soft-start    # disabled: immediate wheel targets
+sourccey-host                                      # enabled; 0.5 seconds
+sourccey-host --wheel-soft-start-duration-s 1.0      # slower full-scale ramp
+sourccey-host --no-wheel-soft-start                 # immediate wheel targets
 ```
 
 For LeRobot commands using the robot dataclass, set
+`--robot.wheel_soft_start_duration_s=0.5`. To bypass the ramp explicitly, use
+`SourcceyConfig(wheel_soft_start_enabled=False)` or
 `--robot.wheel_soft_start_enabled=false`. Restart the host to change its setting.
 This is trusted robot/host configuration; remote motor packets cannot switch it.
 Disabling bypasses the acceleration ramp, while target validation, explicit stop
@@ -79,8 +84,9 @@ and the host watchdog remain active. The deployed robot keeps the default **on**
 
 The limiter detects zero **commanded wheel output**, not physical motion: this
 base has no wheel-speed feedback in this path. It is a PWM soft start, not a
-current limiter or stall detector. It may reduce startup load; it does not
-establish the cause of power loss or guarantee that a power-system fault is fixed.
+current limiter or stall detector. It does not establish the cause of power loss
+or guarantee that a power-system fault is fixed. Measure battery voltage and
+current during starts and reversals on the physical robot before rollout.
 
 ## Observations
 

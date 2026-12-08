@@ -838,7 +838,7 @@ feetech = [
 
 [[package]]
 name = "lerobot-robot-sourccey"
-version = "0.2.5.dev2"
+version = "0.2.9"
 source = { editable = "." }
 dependencies = [
     { name = "lerobot", extra = ["feetech"] },

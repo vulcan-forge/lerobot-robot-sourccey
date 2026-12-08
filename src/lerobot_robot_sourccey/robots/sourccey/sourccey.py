@@ -110,7 +110,10 @@ class Sourccey(Robot):
         self._last_known_z_pos = 0.0
         self._z_command_target = 0.0
         self._last_base_goal_vel = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
-        self._wheel_soft_start = WheelSoftStart(enabled=config.wheel_soft_start_enabled)
+        self._wheel_soft_start = WheelSoftStart(
+            enabled=config.wheel_soft_start_enabled,
+            duration_s=config.wheel_soft_start_duration_s,
+        )
 
     def __del__(self):
         # Destructors can run on partially initialized objects if __init__ raised.
