@@ -8,6 +8,7 @@ from lerobot_robot_sourccey.robots.protobuf.sourccey_protobuf import (
     SourcceyProtobuf,
 )
 from lerobot_robot_sourccey.robots.sourccey.sourccey import Sourccey
+from lerobot_robot_sourccey.motors.wheel_soft_start import WheelSoftStart
 
 
 @pytest.mark.parametrize(
@@ -112,6 +113,7 @@ def _physical_robot_stub() -> Sourccey:
     robot.untorque_left_prev = False
     robot.untorque_right_prev = False
     robot._last_base_goal_vel = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+    robot._wheel_soft_start = WheelSoftStart()
     return robot
 
 

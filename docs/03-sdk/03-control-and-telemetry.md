@@ -1,6 +1,6 @@
 # Remote control and telemetry
 
-Sourccey 0.2.6 keeps the existing LeRobot ports: **5555** accepts presence-safe
+Sourccey 0.2.7 keeps the existing LeRobot ports: **5555** accepts presence-safe
 Protobuf motor patches, **5556** sends Protobuf observations, and **5557** is the
 independent bidirectional ZeroMQ DEALER/ROUTER event channel. No 5558/5559 service
 is needed. A connection alone never requests movement or audio playback.
@@ -26,8 +26,9 @@ A stopped or reconnected client never resumes an old lease. The host's independe
 The watchdog is armed only after the first valid, unexpired command.
 
 Base X/Y/yaw are normalized motor commands, **not metres/second or radians/second**.
-Positive X is forward, positive Y left, positive yaw left. Inkling caps each axis
-at 0.4 and defaults to 0.2. Lift position is calibrated −100 to +100; held jogging
+Positive X is forward, positive Y left, positive yaw left. Manual Inkling controls
+request magnitude 1.0; the model tool retains a 0.4 maximum. The robot applies the
+wheel startup ramp below to every normal controller. Lift position is calibrated −100 to +100; held jogging
 keeps a target only two units ahead of fresh measured position. Joint positions
 are −100 to +100, except grippers 0–100. Inkling servo tools accept relative steps
 up to five units; UI buttons step by two. Host follower safety and calibration
@@ -38,6 +39,25 @@ A send result confirms serialization/transport, **not execution or physical
 completion**. Observe the reported positions and cameras. The motion path uses
 latest state rather than a discrete event queue; audio request IDs do not apply.
 Use one observation consumer per robot: PUSH/PULL divides frames across consumers.
+
+## Wheel startup ramp
+
+Version 0.2.7 limits wheel startup on the robot, after mecanum mixing and before
+PWM output. Holding a full-output request gives **20% immediately, 40% after one
+second, 60% after two, 80% after three, and 100% after four seconds**. Repeated
+motor packets do not restart the timer. Smaller targets are never raised to 20%.
+All four wheel values are scaled together to preserve the requested direction.
+
+Stopping, lower targets and watchdog stops take effect immediately. Stop/restart,
+reversal, a newly starting wheel or a gap of 500 ms in wheel-command traffic
+restarts the ramp. Unused time at a low target is not banked for a later jump.
+Only fresh commands can increase output; arm-only/lift-only commands cannot
+advance wheel acceleration. Lift and servo commands are otherwise unchanged.
+
+The limiter detects zero **commanded wheel output**, not physical motion: this
+base has no wheel-speed feedback in this path. It is a PWM soft start, not a
+current limiter or stall detector. It may reduce startup load; it does not
+establish the cause of power loss or guarantee that a power-system fault is fixed.
 
 ## Observations
 

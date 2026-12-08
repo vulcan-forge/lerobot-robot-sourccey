@@ -21,6 +21,7 @@ import threading
 import time
 
 from lerobot.cameras.utils import make_cameras_from_configs
+from lerobot_robot_sourccey.motors.wheel_soft_start import WheelSoftStart
 from lerobot_robot_sourccey.motors.dc_pwm.dc_pwm import PWMDCMotorsController
 
 from lerobot.robots.robot import Robot
@@ -109,6 +110,7 @@ class Sourccey(Robot):
         self._last_known_z_pos = 0.0
         self._z_command_target = 0.0
         self._last_base_goal_vel = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+        self._wheel_soft_start = WheelSoftStart()
 
     def __del__(self):
         # Destructors can run on partially initialized objects if __init__ raised.
@@ -429,7 +431,12 @@ class Sourccey(Robot):
                 except Exception as e:
                     logger.warning(f"Failed to command z actuator: {e}")
             if wheel_action is not None:
-                self.dc_motors_controller.set_velocities(wheel_action)
+                try:
+                    limited_wheels = self._wheel_soft_start.apply(wheel_action)
+                    self.dc_motors_controller.set_velocities(limited_wheels)
+                except Exception:
+                    self.stop_base()
+                    raise
 
             sent_action = {**prefixed_send_action_left, **prefixed_send_action_right, **base_goal_pos, **base_goal_vel}
             return sent_action
@@ -491,6 +498,7 @@ class Sourccey(Robot):
 
     # Base Functions
     def stop_base(self):
+        self._wheel_soft_start.reset()
         self.dc_motors_controller.set_velocities({"front_left": 0, "front_right": 0, "rear_left": 0, "rear_right": 0})
         self._last_base_goal_vel = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
 
