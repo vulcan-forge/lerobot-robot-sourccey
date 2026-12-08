@@ -94,8 +94,8 @@ class SourcceyConfig(RobotConfig):
     dc_motors_config: dict = field(default_factory=sourccey_dc_motors_config)
     dc_motors: dict = field(default_factory=sourccey_dc_motors)
 
-    # Robot-side wheel startup ramp. Disable explicitly for direct PWM targets.
-    wheel_soft_start_enabled: bool = True
+    # Optional robot-side wheel startup ramp. Immediate PWM targets by default.
+    wheel_soft_start_enabled: bool = False
     wheel_soft_start_duration_s: float = 0.5
 
     # Z actuator runtime control. Calibration remains stored separately.

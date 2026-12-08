@@ -1,6 +1,7 @@
 """Time-based PWM soft start for Sourccey's four open-loop wheel outputs.
 
-A fresh start begins at zero and reaches full commanded output in 0.5 seconds
+Disabled by default: commands pass through immediately. When enabled, a fresh
+start begins at zero and reaches full commanded output in 0.5 seconds
 with regular command traffic. This does not measure wheel speed or current.
 Stops are immediate; the four target ratios remain proportional.
 """
@@ -18,7 +19,7 @@ class WheelSoftStart:
     def __init__(
         self,
         *,
-        enabled: bool = True,
+        enabled: bool = False,
         duration_s: float = 0.5,
         idle_timeout_s: float = 0.5,
         clock: Callable[[], float] = time.monotonic,

@@ -68,8 +68,8 @@ class SourcceyHost:
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Run the Sourccey motor/observation host")
-    parser.add_argument("--wheel-soft-start", action=argparse.BooleanOptionalAction, default=True,
-                        help="Smooth wheel startup over 0.5 seconds at full requested output (default: enabled). "
+    parser.add_argument("--wheel-soft-start", action=argparse.BooleanOptionalAction, default=False,
+                        help="Enable the optional wheel startup ramp (default: disabled). "
                              "Use --no-wheel-soft-start for immediate wheel targets.")
     parser.add_argument(
         "--wheel-soft-start-duration-s", type=float, default=0.5,
