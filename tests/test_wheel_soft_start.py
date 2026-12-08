@@ -110,3 +110,51 @@ def test_low_target_never_forced_up_and_lift_bypasses_wheel_limiter():
     count = len(robot.dc_motors_controller.actions)
     robot.send_action({'z.pos': 10})
     assert len(robot.dc_motors_controller.actions) == count
+
+
+def test_disabled_ramp_passes_exact_targets_immediately_and_stops():
+    ramp = WheelSoftStart(enabled=False)
+    assert ramp.apply(vector()) == vector()
+    assert ramp.apply(vector(-1)) == vector(-1)
+    assert ramp.apply(vector(.1)) == vector(.1)
+    assert ramp.apply(dict.fromkeys(WHEELS, 0)) == dict.fromkeys(WHEELS, 0)
+    with pytest.raises(ValueError):
+        ramp.apply({**vector(), 'front_left': float('nan')})
+
+
+def test_disabled_ramp_still_uses_robot_stop_and_watchdog_path():
+    robot = _physical_robot_stub()
+    robot._wheel_soft_start = WheelSoftStart(enabled=False)
+    robot.send_action({'x.vel': 1})
+    assert robot.dc_motors_controller.actions[-1] == vector()
+    robot.z_actuator.stop_position_controller = lambda: None
+    robot.stop_motion()
+    assert robot.dc_motors_controller.actions[-1] == dict.fromkeys(WHEELS, 0)
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_robot_config_reaches_the_limiter_without_connecting_hardware(tmp_path, monkeypatch, enabled):
+    from lerobot_robot_sourccey import Sourccey, SourcceyConfig
+    import lerobot_robot_sourccey.robots.sourccey_z_actuator.sourccey_z_actuator as z_module
+    monkeypatch.setattr(z_module, 'HF_LEROBOT_CALIBRATION', tmp_path)
+    robot = Sourccey(SourcceyConfig(calibration_dir=tmp_path, cameras={}, wheel_soft_start_enabled=enabled))
+    assert robot._wheel_soft_start.enabled is enabled
+    assert robot._wheel_soft_start.apply(vector()) == pytest.approx(vector(.2 if enabled else 1))
+
+
+def test_cli_defaults_on_and_can_disable_explicitly():
+    from lerobot_robot_sourccey.robots.sourccey.sourccey_host import build_parser
+    parser = build_parser()
+    assert parser.parse_args([]).wheel_soft_start is True
+    assert parser.parse_args(['--wheel-soft-start']).wheel_soft_start is True
+    assert parser.parse_args(['--no-wheel-soft-start']).wheel_soft_start is False
+    assert '--no-wheel-soft-start' in parser.format_help()
+
+
+@pytest.mark.parametrize('enabled', ['false', 0, 1, None])
+def test_enable_configuration_must_be_boolean(enabled):
+    from lerobot_robot_sourccey import SourcceyConfig
+    with pytest.raises(ValueError, match='boolean'):
+        SourcceyConfig(wheel_soft_start_enabled=enabled)
+    with pytest.raises(ValueError, match='boolean'):
+        WheelSoftStart(enabled=enabled)

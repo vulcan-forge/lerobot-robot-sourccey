@@ -1,6 +1,6 @@
 # Remote control and telemetry
 
-Sourccey 0.2.7 keeps the existing LeRobot ports: **5555** accepts presence-safe
+Sourccey 0.2.8 keeps the existing LeRobot ports: **5555** accepts presence-safe
 Protobuf motor patches, **5556** sends Protobuf observations, and **5557** is the
 independent bidirectional ZeroMQ DEALER/ROUTER event channel. No 5558/5559 service
 is needed. A connection alone never requests movement or audio playback.
@@ -53,6 +53,29 @@ reversal, a newly starting wheel or a gap of 500 ms in wheel-command traffic
 restarts the ramp. Unused time at a low target is not banked for a later jump.
 Only fresh commands can increase output; arm-only/lift-only commands cannot
 advance wheel acceleration. Lift and servo commands are otherwise unchanged.
+
+The ramp is **enabled by default**. Version 0.2.8 makes this a robot configuration
+parameter, `SourcceyConfig.wheel_soft_start_enabled`:
+
+```python
+from lerobot_robot_sourccey import Sourccey, SourcceyConfig
+
+robot = Sourccey(SourcceyConfig(id="sourccey", wheel_soft_start_enabled=False))
+```
+
+The standalone host exposes the same setting at startup:
+
+```bash
+sourccey-host                         # enabled by default
+sourccey-host --wheel-soft-start       # explicitly enabled
+sourccey-host --no-wheel-soft-start    # disabled: immediate wheel targets
+```
+
+For LeRobot commands using the robot dataclass, set
+`--robot.wheel_soft_start_enabled=false`. Restart the host to change its setting.
+This is trusted robot/host configuration; remote motor packets cannot switch it.
+Disabling bypasses the acceleration ramp, while target validation, explicit stop
+and the host watchdog remain active. The deployed robot keeps the default **on**.
 
 The limiter detects zero **commanded wheel output**, not physical motion: this
 base has no wheel-speed feedback in this path. It is a PWM soft start, not a

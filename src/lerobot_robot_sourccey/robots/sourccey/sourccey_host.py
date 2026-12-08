@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
 import logging
 import signal
 import time
@@ -65,7 +66,17 @@ class SourcceyHost:
         self.zmq_context.term()
 
 
-def main():
+def build_parser():
+    parser = argparse.ArgumentParser(description="Run the Sourccey motor/observation host")
+    parser.add_argument("--wheel-soft-start", action=argparse.BooleanOptionalAction, default=True,
+                        help="Ramp wheel startup in 20%% steps each second (default: enabled). "
+                             "Use --no-wheel-soft-start for immediate wheel targets.")
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+
     def _handle_termination_signal(signum, _frame):
         logging.info(f"Received signal {signum}. Shutting down Sourccey Host.")
         raise KeyboardInterrupt
@@ -74,7 +85,7 @@ def main():
     silence_camera_warnings_for_host()
 
     logging.info("Configuring Sourccey")
-    robot_config = SourcceyConfig(id="sourccey")
+    robot_config = SourcceyConfig(id="sourccey", wheel_soft_start_enabled=args.wheel_soft_start)
     robot = Sourccey(robot_config)
 
     logging.info("Connecting Sourccey")

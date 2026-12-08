@@ -93,6 +93,9 @@ class SourcceyConfig(RobotConfig):
     dc_motors_config: dict = field(default_factory=sourccey_dc_motors_config)
     dc_motors: dict = field(default_factory=sourccey_dc_motors)
 
+    # Robot-side wheel startup ramp. Disable explicitly for direct PWM targets.
+    wheel_soft_start_enabled: bool = True
+
     # Z actuator runtime control. Calibration remains stored separately.
     z_adc_samples: int = 10
     z_proportional_gain: float = 0.035
@@ -109,6 +112,11 @@ class SourcceyConfig(RobotConfig):
     right_arm_disable_torque_on_disconnect: bool = True
     right_arm_max_relative_target: int | None = None
     right_arm_use_degrees: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if type(self.wheel_soft_start_enabled) is not bool:
+            raise ValueError("wheel_soft_start_enabled must be a boolean")
 
 
 @dataclass

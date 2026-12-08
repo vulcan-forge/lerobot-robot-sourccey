@@ -14,9 +14,12 @@ WHEELS = ("front_left", "front_right", "rear_left", "rear_right")
 
 
 class WheelSoftStart:
-    def __init__(self, *, start: float = 0.2, step: float = 0.2,
+    def __init__(self, *, enabled: bool = True, start: float = 0.2, step: float = 0.2,
                  interval_s: float = 1.0, idle_timeout_s: float = 0.5,
                  clock: Callable[[], float] = time.monotonic):
+        if type(enabled) is not bool:
+            raise ValueError("Wheel soft-start enabled setting must be boolean")
+        self.enabled = enabled
         for name, value in (("start", start), ("step", step)):
             if isinstance(value, bool) or not math.isfinite(value) or not 0 < value <= 1:
                 raise ValueError(f"Wheel {name} must be in (0, 1]")
@@ -44,6 +47,9 @@ class WheelSoftStart:
         except (TypeError, ValueError):
             self.reset()
             raise ValueError("Invalid wheel targets") from None
+        if not self.enabled:
+            self.reset()
+            return {name: float(value) for name, value in targets.items()}
         now = self.clock()
         if self._last_seen is not None and (now < self._last_seen or now - self._last_seen >= self.idle_timeout_s):
             self.reset()  # Do not bank acceleration during missing command traffic.
