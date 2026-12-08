@@ -214,6 +214,8 @@ def test_default_wheel_output_and_watchdog_stop_without_ramp():
     robot._wheel_soft_start = WheelSoftStart()
     robot.send_action({"x.vel": 1})
     assert robot.dc_motors_controller.actions[-1] == vector()
+    robot.send_action({"x.vel": .8})
+    assert robot.dc_motors_controller.actions[-1] == pytest.approx(vector(.8))
     robot.z_actuator.stop_position_controller = lambda: None
     robot.stop_motion()
     assert robot.dc_motors_controller.actions[-1] == dict.fromkeys(WHEELS, 0)

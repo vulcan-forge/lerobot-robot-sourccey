@@ -27,8 +27,8 @@ The watchdog is armed only after the first valid, unexpired command.
 
 Base X/Y/yaw are normalized motor commands, **not metres/second or radians/second**.
 Positive X is forward, positive Y left, positive yaw left. Manual Inkling controls
-request magnitude 1.0; the model tool retains a 0.4 maximum. The robot applies the
-wheel startup ramp below to every normal controller. Lift position is calibrated −100 to +100; held jogging
+request magnitude 0.8; the model tool allows up to 0.8. The robot applies the
+requested value immediately by default, with the startup ramp disabled. Lift position is calibrated −100 to +100; held jogging
 keeps a target only two units ahead of fresh measured position. Joint positions
 are −100 to +100, except grippers 0–100. Inkling servo tools accept relative steps
 up to five units; UI buttons step by two. Host follower safety and calibration
