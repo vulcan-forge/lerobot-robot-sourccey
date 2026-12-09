@@ -116,14 +116,14 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
             publish=record,
         )
     # The first action before enabling, and the action buffered during enabling, never execute.
-    assert controller.send_action.call_count == 1
+    assert controller.send_action.call_count == 3
     assert controller.send_action.call_args.args[0] == {"x.vel": pytest.approx(0.4)}
     assert [v["control"]["actions_enabled"] for v in states] == [
         False,
         True,
         True,
-        False,
-        False,
+        True,
+        True,
     ]
     assert [status["control"]["request_id"] for status in states] == [
         None,
@@ -133,13 +133,16 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
         "enable-1",
     ]
     assert all(status["cameras"]["front"]["healthy"] for status in states)
-    controller.disconnect.assert_called_once()
+    controller.disconnect.assert_not_called()
+    assert controller.stop_motion.call_count == 3  # Enable plus two expired motion leases.
+    assert robot.actions_enabled
     factory.assert_called_once()
     # Events stay independently available to this authenticated viewer without a motor lease.
     inbox.state("viewer", True)
     assert inbox.events_authorized("viewer")
     assert not inbox.events_authorized("other")
     robot.disconnect()
+    controller.disconnect.assert_called_once()
 
 
 def test_partial_motor_connect_failure_closes_connected_devices():
@@ -427,8 +430,7 @@ def test_motor_loop_and_stops_continue_while_observation_cpu_is_blocked(
         )
         stop_at = 4 if operation == "expiry" else 3
         assert (stop_at, owner) in stops
-        if operation == "watchdog":
-            assert not robot.actions_enabled
+        assert robot.actions_enabled  # Stops never implicitly disable action acceptance.
         if stalled == "jpeg":
             assert packets, "Fresh observations must continue without encoded video"
             statuses = [
