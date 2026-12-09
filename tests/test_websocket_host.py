@@ -22,78 +22,143 @@ from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.bridge impor
 
 def test_websocket_transport_queues_commands_and_notifies_host_on_clean_disconnect():
     async def run():
+        from lerobot_robot_sourccey.robots.sourccey.modules.events.runtime import (
+            AudioPolicy,
+        )
+        from lerobot_robot_sourccey.robots.sourccey.modules.events.transport import (
+            EventChannel,
+        )
+
         inbox = RelayMailbox()
         robot = Mock()
         robot.protobuf_converter = SourcceyProtobuf()
         gate = CommandSession(robot)
-        complete = asyncio.Event()
+        controlled, observed, event_received = (
+            asyncio.Event(),
+            asyncio.Event(),
+            asyncio.Event(),
+        )
         receipt = {}
+        endpoints = set()
+        event_channel = EventChannel(
+            "tcp://127.0.0.1:*", AudioPolicy("internal", "sourccey", "default")
+        )
+        event_channel.start()
 
         async def server(ws):
-            # A connection heartbeat and a stale command must never reach hardware.
-            await ws.send(json.dumps({"type": "heartbeat"}))
-            await ws.send(
-                json.dumps(
-                    {"type": "robot.command.v1", "command": {"action": {"x.vel": 1}}}
+            channel = ws.request.path.split("?", 1)[0].split("/")[-1]
+            endpoints.add(channel)
+            assert ws.request.headers["Authorization"] == "Bearer private-test-token"
+            assert "private-test-token" not in ws.request.path
+            if channel == "actions":
+                await ws.send(json.dumps({"type": "heartbeat"}))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "robot.command.v1",
+                            "session_id": "session",
+                            "command": {"action": {"x.vel": 1}},
+                        }
+                    )
                 )
-            )
-            receipt["rejected"] = json.loads(await ws.recv())
-            await ws.send(
-                json.dumps(
-                    {
-                        "type": "robot.command.v1",
-                        "session_id": "session",
-                        "command": {
-                            "action": {"x.vel": 0.5},
-                            "expires_at_unix_ms": int(time.time() * 1000) + 400,
-                        },
-                    }
+                receipt["rejected"] = json.loads(await ws.recv())
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "robot.command.v1",
+                            "session_id": "session",
+                            "command": {
+                                "action": {"x.vel": 0.5},
+                                "expires_at_unix_ms": int(time.time() * 1000) + 400,
+                            },
+                        }
+                    )
                 )
-            )
-            receipt["ack"] = json.loads(await ws.recv())
-            generation, command = inbox.take_command()
-            assert generation == "connection" and command is not None
-            robot.send_action.assert_not_called()
-            assert gate.accept(
-                ("cloud", generation),
-                command[1],
-                authorized=lambda: inbox.is_current(generation),
-            )
-            inbox.observation(b"observation-copy")
-            receipt["observation"] = await ws.recv()
-            await ws.close()
-            complete.set()
+                receipt["ack"] = json.loads(await ws.recv())
+                generation, command = inbox.take_command()
+                robot.send_action.assert_not_called()
+                assert command is not None
+                assert gate.accept(
+                    ("cloud", generation),
+                    command[1],
+                    authorized=lambda: inbox.is_current(generation),
+                )
+                inbox.control(gate.owner, gate.command_deadline)
+                controlled.set()
+                await asyncio.wait_for(observed.wait(), 2)
+                await asyncio.wait_for(event_received.wait(), 2)
+                await ws.close()
+            elif channel == "observations":
+                await controlled.wait()
+                inbox.observation(b"observation-copy")
+                receipt["observation"] = await ws.recv()
+                observed.set()
+                await ws.wait_closed()
+            elif channel == "events":
+                await controlled.wait()
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "robot.event.v1",
+                            "session_id": "session",
+                            "event": {
+                                "request_id": "status",
+                                "ttl_ms": 2000,
+                                "command": {"operation": "audio_status"},
+                            },
+                        }
+                    )
+                )
+                receipt["event"] = json.loads(await ws.recv())
+                event_received.set()
+                await ws.wait_closed()
 
-        async with websockets.serve(server, "127.0.0.1", 0) as endpoint:
-            config = SimpleNamespace(
-                ws_url=f"ws://127.0.0.1:{endpoint.sockets[0].getsockname()[1]}",
-                websocket_ping_interval_s=0,
-                websocket_ping_timeout_s=0,
-                heartbeat_seconds=60,
-                websocket_relay_session_id="session",
-                robot_id="robot",
-            )
-            bridge = WebsocketRelayBridge(
-                config,
-                on_connected=lambda _: inbox.state("connection", True),
-                on_disconnected=lambda: inbox.state("connection", False),
-                on_command=lambda payload: inbox.command("connection", payload),
-                observation_source=inbox.take_observation,
-            )
-            task = asyncio.create_task(bridge.run_forever())
-            try:
-                await asyncio.wait_for(complete.wait(), 3)
-                await asyncio.wait_for(task, 1)
-                assert inbox.connection() is None
-                with pytest.raises(SessionEnded, match="connection changed"):
-                    gate.tick(inbox.connection())
-                robot.stop_motion.assert_called_once()
-                assert receipt["rejected"]["error"] == "missing_command_deadline"
-                assert receipt["ack"]["stage"] == "queued"
-                assert receipt["observation"] == b"observation-copy"
-            finally:
-                task.cancel()
-                await bridge.close()
+        try:
+            async with websockets.serve(server, "127.0.0.1", 0) as endpoint:
+                port = endpoint.sockets[0].getsockname()[1]
+                config = SimpleNamespace(
+                    channel_url=lambda channel: (
+                        f"ws://127.0.0.1:{port}/ws/robot/{channel}"
+                    ),
+                    websocket_relay_robot_token="private-test-token",
+                    websocket_ping_interval_s=0,
+                    websocket_ping_timeout_s=0,
+                    heartbeat_seconds=60,
+                    websocket_relay_session_id="session",
+                    robot_id="robot",
+                )
+                bridge = WebsocketRelayBridge(
+                    config,
+                    on_connected=lambda _: inbox.state("connection", True),
+                    on_disconnected=lambda: inbox.state("connection", False),
+                    on_command=lambda payload: inbox.command("connection", payload),
+                    observation_source=inbox.take_observation,
+                    event_endpoint=event_channel.endpoint,
+                    event_identity={
+                        "session_id": "internal",
+                        "robot_id": "sourccey",
+                        "profile_id": "default",
+                    },
+                    events_authorized=lambda: inbox.events_authorized("connection"),
+                )
+                task = asyncio.create_task(bridge.run_forever())
+                try:
+                    await asyncio.wait_for(task, 4)
+                    assert endpoints == {"actions", "observations", "events"}
+                    assert inbox.connection() is None
+                    with pytest.raises(SessionEnded, match="connection changed"):
+                        gate.tick(inbox.connection())
+                    robot.stop_motion.assert_called_once()
+                    assert receipt["rejected"]["error"] == "missing_command_deadline"
+                    assert receipt["ack"]["stage"] == "queued"
+                    assert receipt["observation"] == b"observation-copy"
+                    assert receipt["event"]["result"]["request_id"] == "status"
+                    assert receipt["event"]["result"]["status"] == "completed"
+                finally:
+                    task.cancel()
+                    await bridge.close()
+        finally:
+            event_channel.close()
 
     asyncio.run(run())
 
@@ -144,3 +209,53 @@ def test_relay_manager_stop_cancels_its_async_connection(monkeypatch):
         manager.stop()
     assert not thread.is_alive()
     assert closed.is_set()
+
+
+def test_manual_actions_reuse_desktop_slew_and_release_immediately(monkeypatch):
+    import lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.codec as codec_module
+    from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.codec import (
+        RelayCodec,
+    )
+
+    clock = [0.0]
+    monkeypatch.setattr(codec_module.time, "time", lambda: 100)
+    monkeypatch.setattr(codec_module.time, "monotonic", lambda: clock[0])
+    codec = RelayCodec()
+
+    def action(keys):
+        encoded, error = codec.encode_action(
+            {"manual": {"keys": keys, "speed": 0}, "expires_at_unix_ms": 100300}
+        )
+        assert error is None
+        return codec._converter.protobuf_to_action(
+            __import__(
+                "lerobot_robot_sourccey.robots.protobuf.generated.sourccey_pb2",
+                fromlist=["SourcceyRobotAction"],
+            ).SourcceyRobotAction.FromString(encoded)
+        )
+
+    assert action(["w"])["x.vel"] == pytest.approx(0.8)
+    clock[0] += 1 / 30
+    assert 0 < action(["s"])["x.vel"] < 0.8
+    clock[0] += 1 / 30
+    assert action([])["x.vel"] == 0
+
+
+def test_pairing_after_observation_start_enables_the_relay_without_restarting_host(
+    monkeypatch,
+):
+    from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.manager import (
+        WebsocketRelayManager,
+    )
+
+    manager = WebsocketRelayManager(
+        SimpleNamespace(websocket_relay_autostart=False), mailbox=RelayMailbox()
+    )
+    assert not manager.start_if_configured()
+    start = Mock()
+    monkeypatch.setattr(manager, "start", start)
+    manager.poll()
+    start.assert_not_called()
+    manager.set_force_autostart(True)
+    manager.poll()
+    start.assert_called_once()

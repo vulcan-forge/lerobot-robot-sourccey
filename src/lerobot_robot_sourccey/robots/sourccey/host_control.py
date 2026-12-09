@@ -67,6 +67,8 @@ class RelayMailbox:
         self._command = None
         self._stop_pending = False
         self._observation = None
+        self._viewing = False
+        self._owner = self._deadline = None
 
     def state(self, connection, connected):
         with self._lock:
@@ -111,9 +113,32 @@ class RelayMailbox:
         with self._lock:
             return connection is not None and self._connection == connection
 
-    def observation(self, payload):
+    def viewing(self, enabled):
         with self._lock:
-            self._observation = payload if len(payload) <= 4 * 1024 * 1024 else None
+            self._viewing = enabled
+
+    def control(self, owner, deadline):
+        with self._lock:
+            self._owner, self._deadline = owner, deadline
+
+    def events_authorized(self, connection):
+        with self._lock:
+            return self._connection == connection and (
+                self._viewing
+                or (
+                    self._owner == ("cloud", connection)
+                    and self._deadline is not None
+                    and time.monotonic() < self._deadline
+                )
+            )
+
+    def observation(self, payload, status=None):
+        with self._lock:
+            self._observation = (
+                (payload if status is None else (payload, status))
+                if len(payload) <= 4 * 1024 * 1024
+                else None
+            )
 
     def take_observation(self):
         with self._lock:

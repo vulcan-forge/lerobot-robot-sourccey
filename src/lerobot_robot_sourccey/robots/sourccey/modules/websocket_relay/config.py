@@ -5,8 +5,13 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from urllib import error as urllib_error
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 class NoActiveRobotSessionError(RuntimeError):
@@ -57,7 +62,9 @@ def _env_path_alias(names: tuple[str, ...]) -> Path | None:
 
 
 def cloud_credentials_path_from_env() -> Path | None:
-    return _env_path_alias(("VULCAN_DEVICE_CREDENTIALS_PATH", "SOURCCEY_CLOUD_CREDENTIALS_PATH"))
+    return _env_path_alias(
+        ("VULCAN_DEVICE_CREDENTIALS_PATH", "SOURCCEY_CLOUD_CREDENTIALS_PATH")
+    )
 
 
 def cloud_credentials_exist() -> bool:
@@ -104,8 +111,12 @@ def _load_cloud_relay_defaults() -> dict[str, str]:
     saved_session_id = _json_str(credentials.get("active_session_id"))
 
     try:
-        active_session = _fetch_active_robot_session(relay_http_base_url, device_auth_token)
+        active_session = _fetch_active_robot_session(
+            relay_http_base_url, device_auth_token
+        )
     except NoActiveRobotSessionError:
+        if credentials.get("protocol") == "vulcan-robot/v1":
+            raise
         # Fall back to the last persisted session info only when we have enough
         # data to form a concrete websocket connection attempt. Otherwise let
         # the caller know that the robot is still waiting for a relay session.
@@ -123,14 +134,35 @@ def _load_cloud_relay_defaults() -> dict[str, str]:
         "websocket_relay_session_id": _json_str(
             active_session.get("websocket_relay_session_id") or saved_session_id
         ),
+        "robot_id": _json_str(
+            active_session.get("robot_id") or credentials.get("owned_robot_id")
+        ),
     }
 
 
-def _fetch_active_robot_session(relay_http_base_url: str, device_auth_token: str) -> dict[str, str]:
+def _fetch_active_robot_session(
+    relay_http_base_url: str, device_auth_token: str
+) -> dict[str, str]:
     if not relay_http_base_url:
         return {}
     if not device_auth_token:
         return {}
+
+    origin = urlparse(relay_http_base_url)
+    if (
+        origin.username
+        or origin.password
+        or origin.query
+        or origin.fragment
+        or origin.path not in ("", "/")
+        or not origin.hostname
+        or not (
+            origin.scheme == "https"
+            or origin.scheme == "http"
+            and origin.hostname in ("localhost", "127.0.0.1", "::1")
+        )
+    ):
+        raise ValueError("Use an HTTPS robot service or HTTP loopback for development")
 
     request = Request(
         f"{relay_http_base_url.rstrip('/')}/api/v1/robot/session/active",
@@ -142,8 +174,11 @@ def _fetch_active_robot_session(relay_http_base_url: str, device_auth_token: str
     )
 
     try:
-        with urlopen(request, timeout=5) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        with build_opener(NoRedirect).open(request, timeout=5) as response:
+            raw = response.read(65537)
+            if len(raw) > 65536:
+                raise RuntimeError("Robot session response is too large")
+            payload = json.loads(raw.decode("utf-8"))
     except urllib_error.HTTPError as exc:
         if exc.code in {401, 403}:
             raise RuntimeError("robot session lookup unauthorized") from exc
@@ -156,17 +191,34 @@ def _fetch_active_robot_session(relay_http_base_url: str, device_auth_token: str
         raise RuntimeError("robot session lookup returned invalid JSON") from exc
 
     if not isinstance(payload, dict):
-        raise RuntimeError("robot session lookup returned invalid payload")
+        raise TypeError("robot session lookup returned invalid payload")
 
     status = _json_str(payload.get("status")).lower()
     if status == "idle":
         raise NoActiveRobotSessionError("paired robot has no active cloud session")
     if status != "ready":
-        raise RuntimeError(f"robot session lookup returned unexpected status '{status or 'unknown'}'")
+        raise RuntimeError(
+            f"robot session lookup returned unexpected status '{status or 'unknown'}'"
+        )
+
+    if payload.get("protocol") == "vulcan-robot/v1":
+        session_id = _json_str(payload.get("session_id"))
+        robot_id = _json_str(payload.get("robot_id"))
+        if not session_id or not robot_id:
+            raise RuntimeError("Robot session is incomplete")
+        base = urlparse(relay_http_base_url)
+        return {
+            "websocket_relay_ws_base_url": ("wss" if base.scheme == "https" else "ws")
+            + "://"
+            + base.netloc,
+            "websocket_relay_session_id": session_id,
+            "websocket_relay_robot_token": device_auth_token,
+            "robot_id": robot_id,
+        }
 
     relay = payload.get("relay")
     if not isinstance(relay, dict):
-        raise RuntimeError("robot session lookup missing relay payload")
+        raise TypeError("robot session lookup missing relay payload")
 
     session_id = _json_str(payload.get("session_id"))
     ws_base_url = _json_str(relay.get("ws_base_url"))
@@ -203,7 +255,7 @@ class WebsocketRelayConfig:
     log_actions_interval_s: float
 
     @classmethod
-    def from_env(cls) -> "WebsocketRelayConfig":
+    def from_env(cls) -> WebsocketRelayConfig:
         cloud_defaults = _load_cloud_relay_defaults()
         cfg = cls(
             websocket_relay_ws_base_url=(
@@ -225,9 +277,14 @@ class WebsocketRelayConfig:
                 )
                 or cloud_defaults.get("websocket_relay_robot_token", "")
             ),
-            robot_id=os.getenv("VULCAN_ROBOT_ID", "sourccey").strip(),
-            zmq_cmd_endpoint=os.getenv("VULCAN_ZMQ_CMD_ENDPOINT", "tcp://127.0.0.1:5555").strip(),
-            zmq_obs_endpoint=os.getenv("VULCAN_ZMQ_OBS_ENDPOINT", "tcp://127.0.0.1:5556").strip(),
+            robot_id=cloud_defaults.get("robot_id")
+            or os.getenv("VULCAN_ROBOT_ID", "sourccey").strip(),
+            zmq_cmd_endpoint=os.getenv(
+                "VULCAN_ZMQ_CMD_ENDPOINT", "tcp://127.0.0.1:5555"
+            ).strip(),
+            zmq_obs_endpoint=os.getenv(
+                "VULCAN_ZMQ_OBS_ENDPOINT", "tcp://127.0.0.1:5556"
+            ).strip(),
             heartbeat_seconds=max(1, int(os.getenv("VULCAN_HEARTBEAT_SECONDS", "5"))),
             connect_retry_backoff_s=max(
                 0.5,
@@ -250,11 +307,17 @@ class WebsocketRelayConfig:
                 ),
             ),
             websocket_ping_interval_s=_env_float_alias(
-                ("VULCAN_WEBSOCKET_RELAY_WS_PING_INTERVAL_S", "VULCAN_RELAY_WS_PING_INTERVAL_S"),
+                (
+                    "VULCAN_WEBSOCKET_RELAY_WS_PING_INTERVAL_S",
+                    "VULCAN_RELAY_WS_PING_INTERVAL_S",
+                ),
                 0.0,
             ),
             websocket_ping_timeout_s=_env_float_alias(
-                ("VULCAN_WEBSOCKET_RELAY_WS_PING_TIMEOUT_S", "VULCAN_RELAY_WS_PING_TIMEOUT_S"),
+                (
+                    "VULCAN_WEBSOCKET_RELAY_WS_PING_TIMEOUT_S",
+                    "VULCAN_RELAY_WS_PING_TIMEOUT_S",
+                ),
                 0.0,
             ),
             log_actions=_env_bool_alias(
@@ -272,11 +335,28 @@ class WebsocketRelayConfig:
             ),
         )
         if not cfg.websocket_relay_session_id:
-            cfg.websocket_relay_session_id = cloud_defaults.get("websocket_relay_session_id", "")
+            cfg.websocket_relay_session_id = cloud_defaults.get(
+                "websocket_relay_session_id", ""
+            )
         cfg.validate()
         return cfg
 
     def validate(self) -> None:
+        origin = urlparse(self.websocket_relay_ws_base_url)
+        if (
+            origin.username
+            or origin.password
+            or origin.query
+            or origin.fragment
+            or origin.path not in ("", "/")
+            or not origin.hostname
+            or not (
+                origin.scheme == "wss"
+                or origin.scheme == "ws"
+                and origin.hostname in ("localhost", "127.0.0.1", "::1")
+            )
+        ):
+            raise ValueError("Use a WSS origin or WS loopback for development")
         if not self.websocket_relay_session_id:
             raise RuntimeError(
                 "VULCAN_WEBSOCKET_RELAY_SESSION_ID (or legacy VULCAN_RELAY_SESSION_ID) is required."
@@ -286,10 +366,14 @@ class WebsocketRelayConfig:
                 "VULCAN_WEBSOCKET_RELAY_ROBOT_TOKEN (or legacy VULCAN_RELAY_ROBOT_TOKEN) is required."
             )
 
+    def channel_url(self, channel: str) -> str:
+        if channel not in ("actions", "observations", "events"):
+            raise ValueError("Unknown robot channel")
+        return (
+            f"{self.websocket_relay_ws_base_url.rstrip('/')}/ws/robot/{channel}"
+            f"?session_id={quote(self.websocket_relay_session_id)}&role=robot"
+        )
+
     @property
     def ws_url(self) -> str:
-        return (
-            f"{self.websocket_relay_ws_base_url.rstrip('/')}/ws/robot"
-            f"?session_id={quote(self.websocket_relay_session_id)}"
-            f"&token={quote(self.websocket_relay_robot_token)}"
-        )
+        return self.channel_url("actions")

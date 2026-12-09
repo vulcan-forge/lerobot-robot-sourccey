@@ -210,27 +210,19 @@ class Sourccey(Robot):
                 logger.warning(f"Camera '{cam_key}' failed to connect: {e}. Continuing without it.")
 
     def disconnect(self):
-        if not self.is_connected:
-            return
-
-        logger.info("Disconnecting Sourccey")
-        self.left_arm.disconnect()
-        self.right_arm.disconnect()
-
-        self.stop_base()
-        self.dc_motors_controller.disconnect()
-
-        self.z_actuator.stop()
-        self.z_actuator.disconnect()
-
-        # Disconnect only those we connected
-        for cam_key in list(self._connected_cameras):
+        # Initialization may fail with only one arm or some PWM channels open.
+        # Release every resource independently even when is_connected is false.
+        cleanup = [self.stop_motion, self.z_actuator.disconnect,
+                   self.dc_motors_controller.disconnect]
+        cleanup.extend(arm.disconnect for arm in (self.left_arm, self.right_arm)
+                       if arm.is_connected)
+        cleanup.extend(self.cameras[name].disconnect for name in self._connected_cameras)
+        for close in cleanup:
             try:
-                self.cameras[cam_key].disconnect()
-            except Exception:
-                pass
+                close()
+            except Exception as exc:
+                logger.warning("Sourccey resource cleanup failed: %s", exc)
         self._connected_cameras.clear()
-
         logger.info("Sourccey disconnected.")
 
     ###################################################################

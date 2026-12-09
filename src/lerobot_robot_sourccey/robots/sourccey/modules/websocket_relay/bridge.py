@@ -1,73 +1,98 @@
-"""WebSocket transport. Dispatch and hardware ownership belong to the host."""
+"""Three independently buffered WSS channels; the host alone dispatches motors."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
 
 import websockets
+import zmq
+import zmq.asyncio
 
 from .codec import RelayCodec
-from .config import WebsocketRelayConfig
+
+CHANNELS = ("actions", "observations", "events")
 
 
 class WebsocketRelayBridge:
     def __init__(
         self,
-        config: WebsocketRelayConfig,
+        config,
         *,
-        forward_observations: bool = True,
-        forward_commands: bool = True,
-        on_connected: Callable[[WebsocketRelayConfig], None] | None = None,
-        on_disconnected: Callable[[], None] | None = None,
-        on_command: Callable[[bytes], bool] | None = None,
-        observation_source: Callable[[], bytes | None] | None = None,
+        forward_observations=True,
+        forward_commands=True,
+        on_connected=None,
+        on_disconnected=None,
+        on_command=None,
+        observation_source=None,
+        event_endpoint=None,
+        event_identity=None,
+        events_authorized=lambda: False,
     ):
         if forward_commands and on_command is None:
             raise ValueError("WebSocket commands require the shared host dispatcher")
         if forward_observations and observation_source is None:
             raise ValueError("WebSocket observations require the host snapshot source")
-        self._config = config
-        self._forward_observations, self._forward_commands = (
-            forward_observations,
-            forward_commands,
-        )
+        self._config, self._on_command = config, on_command
         self._on_connected, self._on_disconnected = on_connected, on_disconnected
-        self._on_command, self._observation_source = on_command, observation_source
+        self._forward_commands, self._forward_observations = (
+            forward_commands,
+            forward_observations,
+        )
+        self._observation_source = observation_source
+        self._event_endpoint, self._event_identity = event_endpoint, event_identity
+        self._events_authorized = events_authorized
         self._codec = RelayCodec()
-        self._ws: Any = None
-        self._tasks = []
+        self._sockets, self._tasks = {}, []
+        self._context = self._event_socket = None
 
     async def run_forever(self):
-        self._ws = await websockets.connect(
-            self._config.ws_url,
-            max_size=128 * 1024,
-            max_queue=4,
-            write_limit=64 * 1024,
-            ping_interval=self._config.websocket_ping_interval_s or None,
-            ping_timeout=self._config.websocket_ping_timeout_s or None,
-        )
         try:
-            if self._on_connected is not None:
+            # Sequential setup makes partially opened connections visible to close().
+            for channel in CHANNELS:
+                self._sockets[channel] = await websockets.connect(
+                    self._config.channel_url(channel),
+                    additional_headers={
+                        "Authorization": "Bearer "
+                        + self._config.websocket_relay_robot_token
+                    },
+                    max_size=128 * 1024,
+                    max_queue=4,
+                    write_limit=64 * 1024,
+                    ping_interval=self._config.websocket_ping_interval_s or None,
+                    ping_timeout=self._config.websocket_ping_timeout_s or None,
+                )
+            if self._event_endpoint:
+                self._context = zmq.asyncio.Context()
+                self._event_socket = self._context.socket(zmq.DEALER)
+                self._event_socket.setsockopt(zmq.LINGER, 0)
+                self._event_socket.setsockopt(zmq.SNDHWM, 4)
+                self._event_socket.setsockopt(zmq.RCVHWM, 32)
+                self._event_socket.setsockopt(zmq.IMMEDIATE, 1)
+                self._event_socket.connect(self._event_endpoint)
+            if self._on_connected:
                 self._on_connected(self._config)
-            self._tasks = [asyncio.create_task(self._heartbeat_loop())]
+            self._tasks = [
+                asyncio.create_task(self._heartbeat_loop()),
+                asyncio.create_task(self._receive_events_loop()),
+            ]
             if self._forward_observations:
                 self._tasks.append(
                     asyncio.create_task(self._forward_observations_loop())
                 )
             if self._forward_commands:
-                self._tasks.append(asyncio.create_task(self._receive_commands_loop()))
+                self._tasks.append(asyncio.create_task(self._receive_actions_loop()))
+            if self._event_socket is not None:
+                self._tasks.append(asyncio.create_task(self._forward_events_loop()))
             done, _ = await asyncio.wait(
                 self._tasks, return_when=asyncio.FIRST_COMPLETED
             )
             for task in done:
                 task.result()
         finally:
-            if self._on_disconnected is not None:
+            if self._on_disconnected:
                 self._on_disconnected()
 
     async def close(self):
@@ -77,55 +102,63 @@ class WebsocketRelayBridge:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
-        if self._ws is not None:
+        for socket in self._sockets.values():
             with contextlib.suppress(Exception):
-                await self._ws.close()
-            self._ws = None
+                await socket.close()
+        self._sockets.clear()
+        if self._event_socket is not None:
+            self._event_socket.close(0)
+            self._event_socket = None
+        if self._context is not None:
+            self._context.term()
+            self._context = None
 
     async def _heartbeat_loop(self):
         while True:
             await asyncio.sleep(self._config.heartbeat_seconds)
-            await self._ws.send('{"type":"heartbeat"}')
+            for socket in self._sockets.values():
+                await socket.send('{"type":"heartbeat"}')
 
     async def _forward_observations_loop(self):
         while True:
-            raw = self._observation_source()
-            if raw is None:
+            snapshot = self._observation_source()
+            if snapshot is None:
                 await asyncio.sleep(0.01)
                 continue
-            await self._ws.send(raw)
-            # A completed send need not yield; keep control reception responsive.
+            socket = self._sockets["observations"]
+            if isinstance(snapshot, tuple):
+                raw, status = snapshot
+                await socket.send(status.decode("utf-8"))
+            else:
+                raw = snapshot
+            await socket.send(raw)
             await asyncio.sleep(0)
 
-    async def _receive_commands_loop(self):
-        async for raw in self._ws:
-            try:
-                message = json.loads(raw)
-            except (ValueError, TypeError, UnicodeDecodeError):
-                continue
-            if (
-                not isinstance(message, dict)
-                or message.get("type") != "robot.command.v1"
-            ):
-                continue
-            if (
-                message.get("session_id", self._config.websocket_relay_session_id)
-                != self._config.websocket_relay_session_id
-            ):
-                await self._send_error("wrong_session")
+    def _message(self, raw, kind):
+        try:
+            message = json.loads(raw)
+        except (ValueError, TypeError, UnicodeDecodeError):
+            return None
+        if not isinstance(message, dict) or message.get("type") != kind:
+            return None
+        if message.get("session_id") != self._config.websocket_relay_session_id:
+            return None
+        return message
+
+    async def _receive_actions_loop(self):
+        async for raw in self._sockets["actions"]:
+            message = self._message(raw, "robot.command.v1")
+            if message is None:
                 continue
             command = message.get("command")
             if not isinstance(command, dict):
-                await self._send_error("invalid_command_payload")
+                await self._error("actions", "invalid_command_payload")
                 continue
             encoded, error = self._codec.encode_action(command)
-            if encoded is None:
-                await self._send_error(error)
+            if encoded is None or not self._on_command(encoded):
+                await self._error("actions", error or "control_unavailable")
                 continue
-            if not self._on_command(encoded):
-                await self._send_error("control_unavailable")
-                continue
-            await self._ws.send(
+            await self._sockets["actions"].send(
                 json.dumps(
                     {
                         "type": "robot.action_ack.v1",
@@ -138,16 +171,86 @@ class WebsocketRelayBridge:
                 )
             )
 
-    async def _send_error(self, code):
-        await self._ws.send(
+    async def _receive_events_loop(self):
+        async for raw in self._sockets["events"]:
+            message = self._message(raw, "robot.event.v1")
+            if message is None:
+                continue
+            event = message.get("event")
+            request_id = event.get("request_id", "") if isinstance(event, dict) else ""
+            if (
+                not isinstance(event, dict)
+                or not self._event_socket
+                or not self._events_authorized()
+            ):
+                await self._event_result(
+                    {
+                        "request_id": request_id,
+                        "status": "rejected",
+                        "detail": "Events are unavailable or control is not owned",
+                    }
+                )
+                continue
+            if set(event) != {"request_id", "command", "ttl_ms"}:
+                await self._event_result(
+                    {
+                        "request_id": request_id,
+                        "status": "rejected",
+                        "detail": "Invalid event envelope",
+                    }
+                )
+                continue
+            command = event["command"]
+            telemetry = (
+                isinstance(command, dict)
+                and command.get("operation") == "battery_status"
+            )
+            local = {
+                **event,
+                **self._event_identity,
+                "schema_version": 1 if telemetry else 3,
+                "kind": "telemetry_request" if telemetry else "audio_event",
+            }
+            try:
+                encoded = json.dumps(local, allow_nan=False).encode()
+                if len(encoded) > 16384:
+                    raise ValueError("Event is too large")
+                await self._event_socket.send(encoded, flags=zmq.NOBLOCK)
+            except (ValueError, TypeError, zmq.Again):
+                await self._event_result(
+                    {
+                        "request_id": request_id,
+                        "status": "rejected",
+                        "detail": "Event service is busy or request is invalid",
+                    }
+                )
+
+    async def _forward_events_loop(self):
+        while True:
+            result = await self._event_socket.recv_json()
+            await self._event_result(result)
+
+    async def _event_result(self, result):
+        await self._sockets["events"].send(
+            json.dumps(
+                {
+                    "type": "robot.event_result.v1",
+                    "session_id": self._config.websocket_relay_session_id,
+                    "result": result,
+                },
+                allow_nan=False,
+                separators=(",", ":"),
+            )
+        )
+
+    async def _error(self, channel, code):
+        await self._sockets[channel].send(
             json.dumps(
                 {
                     "type": "robot.error.v1",
                     "error": code,
                     "session_id": self._config.websocket_relay_session_id,
-                    "robot_id": self._config.robot_id,
                     "message": "Command was not queued",
-                    "created_at_utc": datetime.now(UTC).isoformat(),
                 },
                 separators=(",", ":"),
             )

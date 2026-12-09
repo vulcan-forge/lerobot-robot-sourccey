@@ -13,6 +13,7 @@ from ....protobuf.sourccey_protobuf import SourcceyProtobuf
 class RelayCodec:
     def __init__(self) -> None:
         self._converter = SourcceyProtobuf()
+        self._mapping = None
 
     def encode_action(
         self, command: dict[str, object]
@@ -28,7 +29,11 @@ class RelayCodec:
                 proto = sourccey_pb2.SourcceyRobotAction.FromString(payload)
                 self._converter.protobuf_to_action(proto)
             else:
-                action = _action_from_command(command)
+                action = (
+                    self._manual(command["manual"])
+                    if "manual" in command
+                    else _action_from_command(command)
+                )
                 if not action:
                     return None, "invalid_command_payload"
                 proto = self._converter.action_to_protobuf(action)
@@ -43,6 +48,31 @@ class RelayCodec:
             return proto.SerializeToString(), None
         except (ValueError, TypeError, OverflowError, binascii.Error, DecodeError):
             return None, "invalid_command_payload"
+
+    def _manual(self, manual):
+        if not isinstance(manual, dict) or set(manual) != {"keys", "speed"}:
+            raise ValueError("Invalid manual action")
+        keys, speed = manual["keys"], manual["speed"]
+        if (
+            not isinstance(keys, list)
+            or len(keys) > 4
+            or any(k not in ("w", "a", "s", "d", "z", "x") for k in keys)
+            or type(speed) is not int
+            or speed not in (0, 1, 2)
+        ):
+            raise ValueError("Invalid manual controls")
+        if self._mapping is None:
+            from ...sourccey_client import SourcceyClient, SourcceyClientConfig
+
+            self._mapping = SourcceyClient(
+                SourcceyClientConfig(remote_ip="127.0.0.1", cameras={})
+            )
+        self._mapping.speed_index = speed
+        action = self._mapping._from_keyboard_to_base_action(keys, None)
+        # Release stops hardware immediately but retains the mapper's slew state.
+        return {
+            k: (v if keys else 0.0) for k, v in action.items() if k.endswith(".vel")
+        }
 
 
 def _action_from_command(command: dict[str, object]) -> dict[str, float | bool] | None:

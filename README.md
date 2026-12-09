@@ -87,3 +87,5 @@ and import-package name.
 ## License
 
 Apache-2.0. Individual source files retain their existing copyright notices.
+
+The shared host also supports the Vulcan app’s three-channel WSS connection. See [the connection contract](docs/02-control-systems/vulcan-connection.md) for pairing, deadlines, events and deployment requirements.

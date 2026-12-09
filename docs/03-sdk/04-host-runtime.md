@@ -1,6 +1,6 @@
 # Shared host runtime
 
-Sourccey 0.2.11 uses one `host_runtime.run_session()` implementation for the
+Sourccey 0.2.12 uses one `host_runtime.run_session()` implementation for the
 standalone `sourccey-host` command and the robot kiosk. The package owns local
 keyboard mapping, LAN sockets, the WebSocket adapter, telemetry and device
 cleanup. The kiosk supervisor supplies an inherited control channel, status
@@ -9,7 +9,8 @@ path and exclusive hardware lock. It has no motor loop or WebSocket client.
 The host defaults to remote mode. Local mode requires `--mode local --control-fd
 FD`; it opens no cameras or cloud connection. Both modes use the existing
 calibration without automatic calibration movement. Calibrate both arms before
-starting a session. Full kiosk setup creates `/run/sourccey-motion.lock` and
+enabling motor actions. Observation-only viewing needs neither motor power nor
+arm calibration; see [Vulcan connections](../02-control-systems/vulcan-connection.md). Full kiosk setup creates `/run/sourccey-motion.lock` and
 sets device permissions. For an isolated non-robot test environment, supply an
 existing lock file with `--lock-path`; hosts sharing hardware must share that
 same lock. `--lock-fd` is reserved for a supervisor holding that exact lock.
@@ -37,8 +38,15 @@ Before any source claims control, the relay may retry without authorizing motion
 
 The shared runtime stops the robot before closing the relay, telemetry and
 devices, including on initialization failure and termination. The supervisor and
-standalone host use the same hardware lock. The supervisor restarts idle after a
-service failure; it does not restart the last hardware job.
+standalone host use the same hardware lock. The supervisor may restart observation-only viewing after a service failure;
+it never restarts motor actions. In `--mode observe`, watchdog/stop/error disarms
+the motor controller while cameras and sensors continue. Explicitly enable
+workstation actions again before sending new input.
+
+The kiosk uses `--mode observe` with a local supervisor channel. It initializes
+cameras and sensors without constructing motor devices. Explicit local enable
+creates a motor controller without competing camera ownership. Stop/disarm or
+missing motor readings closes that controller while viewing continues.
 
 ## WebSocket integration
 

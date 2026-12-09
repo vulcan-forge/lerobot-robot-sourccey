@@ -16,9 +16,11 @@
 """Host command entry point. Local and workstation modes use one runtime."""
 
 import argparse
+import json
 import logging
 import signal
 import socket
+import uuid
 from pathlib import Path
 
 from ..protobuf.generated import sourccey_pb2
@@ -27,6 +29,8 @@ from ..protobuf.generated import sourccey_pb2
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .host_control import SessionEnded
 from .host_runtime import run_session, status_writer
+from .modules.events.executor import LocalAudioConfig
+from .modules.events.transport import EventChannelConfig
 from .modules.host import silence_camera_warnings_for_host
 from .modules.host.transport import SourcceyHost
 from .modules.telemetry import TelemetryMonitor
@@ -50,7 +54,9 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Run one explicit Sourccey hardware session"
     )
-    parser.add_argument("--mode", choices=("local", "remote"), default="remote")
+    parser.add_argument(
+        "--mode", choices=("local", "remote", "observe"), default="remote"
+    )
     parser.add_argument(
         "--control-fd",
         type=int,
@@ -72,6 +78,9 @@ def build_parser():
         help="Enable the optional startup ramp (default: disabled; desktop X/Y slew remains)",
     )
     parser.add_argument("--wheel-soft-start-duration-s", type=float, default=0.5)
+    parser.add_argument(
+        "--events-config", type=Path, help="Trusted local audio/event device profile"
+    )
     return parser
 
 
@@ -92,11 +101,44 @@ def main(argv=None):
         wheel_soft_start_duration_s=args.wheel_soft_start_duration_s,
         **({"cameras": {}} if args.mode == "local" else {}),
     )
-    channel = socket.socket(fileno=args.control_fd) if args.mode == "local" else None
+    host_config = SourcceyHostConfig()
+    if args.events_config and args.mode in ("remote", "observe"):
+        profile = json.loads(args.events_config.read_text())
+        if profile.get("enabled") is True:
+            recording = Path(profile["recording_root"]).expanduser()
+            ledger = Path(profile["ledger_path"]).expanduser()
+            recording.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            ledger.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            audio = LocalAudioConfig(
+                playback_allowed=profile.get("playback_allowed", False),
+                microphone_allowed=profile.get("microphone_allowed", False),
+                speaker_devices=profile.get("speaker_devices", {}),
+                microphone_devices=profile.get("microphone_devices", {}),
+                recording_root=str(recording),
+            )
+            host_config.events = EventChannelConfig(
+                enabled=True,
+                bind_host=profile.get("bind_host", "127.0.0.1"),
+                allowed_peer_addresses=tuple(
+                    dict.fromkeys(
+                        ["127.0.0.1", *profile.get("allowed_peer_addresses", [])]
+                    )
+                ),
+                session_id=uuid.uuid4().hex,
+                robot_id="sourccey",
+                profile_id=profile.get("profile_id", "default"),
+                ledger_path=str(ledger),
+                text_to_speech_speakers=tuple(audio.speaker_devices),
+                local_audio=audio,
+            )
+    channel = (
+        socket.socket(fileno=args.control_fd) if args.control_fd is not None else None
+    )
     try:
         run_session(
             args.mode,
             channel=channel,
+            host_config=host_config,
             robot_config=robot_config,
             publish=status_writer(args.status_path)
             if args.status_path

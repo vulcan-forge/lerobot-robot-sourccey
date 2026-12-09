@@ -4,8 +4,7 @@ import asyncio
 import logging
 import secrets
 import threading
-import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import urlparse
 
@@ -14,6 +13,8 @@ import websockets
 from .bridge import WebsocketRelayBridge
 from .config import NoActiveRobotSessionError, WebsocketRelayConfig
 
+logger = logging.getLogger(__name__)
+
 INITIAL_CONNECT_RETRY_DELAY_S = 15.0
 SESSION_RECOVERY_RETRY_DELAY_S = 15.0
 SESSION_RECOVERY_CLOSE_REASONS = {"session_not_found"}
@@ -21,7 +22,7 @@ SESSION_RECOVERY_CLOSE_REASONS = {"session_not_found"}
 
 def _emit(message: str) -> None:
     print(message)
-    logging.info(message)
+    logger.info(message)
 
 
 class HostWebsocketRelayConfig(Protocol):
@@ -30,12 +31,20 @@ class HostWebsocketRelayConfig(Protocol):
 
 
 class WebsocketRelayManager:
-    def __init__(self, config: HostWebsocketRelayConfig, *, mailbox=None):
+    def __init__(
+        self,
+        config: HostWebsocketRelayConfig,
+        *,
+        mailbox=None,
+        event_endpoint=None,
+        event_identity=None,
+    ):
         if mailbox is None:
             raise ValueError("Start WebSocket control through the shared Sourccey host")
         self._loop = self._runner_task = None
         self.config = config
         self.mailbox = mailbox
+        self.event_endpoint, self.event_identity = event_endpoint, event_identity
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._started = False
@@ -49,20 +58,26 @@ class WebsocketRelayManager:
 
     def start_if_configured(self) -> bool:
         if not self._should_autostart():
-            logging.info("Websocket relay autostart disabled.")
+            logger.info("Websocket relay autostart disabled.")
             return False
 
-        mode = "full_bridge" if self.config.websocket_relay_forward_observations else "commands_only"
+        mode = (
+            "full_bridge"
+            if self.config.websocket_relay_forward_observations
+            else "commands_only"
+        )
         print(
-            f"[{datetime.now(timezone.utc).isoformat()}] websocket_relay.autostart_enabled "
+            f"[{datetime.now(UTC).isoformat()}] websocket_relay.autostart_enabled "
             f"mode={mode}"
         )
-        logging.info("Websocket relay autostart enabled (mode=%s).", mode)
+        logger.info("Websocket relay autostart enabled (mode=%s).", mode)
         try:
             self.start()
             return True
         except Exception as exc:  # noqa: BLE001
-            logging.warning("Websocket relay failed to start (continuing without relay): %s", exc)
+            logger.warning(
+                "Websocket relay failed to start (continuing without relay): %s", exc
+            )
             return False
 
     def start(self) -> None:
@@ -83,11 +98,11 @@ class WebsocketRelayManager:
                 return
             if self._thread is not None and self._thread.is_alive():
                 return
-            if not self._started:
-                return
             self.start()
         except Exception as exc:  # noqa: BLE001
-            logging.warning("Websocket relay poll failed (continuing host loop): %s", exc)
+            logger.warning(
+                "Websocket relay poll failed (continuing host loop): %s", exc
+            )
 
     def stop(self) -> None:
         try:
@@ -102,11 +117,11 @@ class WebsocketRelayManager:
             if thread is not None:
                 thread.join(timeout=3.0)
         except Exception as exc:  # noqa: BLE001
-            logging.warning("Websocket relay stop failed: %s", exc)
+            logger.warning("Websocket relay stop failed: %s", exc)
 
     def _thread_main(self) -> None:
         def _utc_now() -> str:
-            return datetime.now(timezone.utc).isoformat()
+            return datetime.now(UTC).isoformat()
 
         _emit(f"[{_utc_now()}] websocket_relay.thread_started")
 
@@ -125,7 +140,11 @@ class WebsocketRelayManager:
         async def _runner() -> None:
             self._loop = asyncio.get_running_loop()
             self._runner_task = asyncio.current_task()
-            mode = "full_bridge" if self.config.websocket_relay_forward_observations else "commands_only"
+            mode = (
+                "full_bridge"
+                if self.config.websocket_relay_forward_observations
+                else "commands_only"
+            )
             waiting_for_session_logged = False
             connecting_logged = False
             localhost_warning_logged = False
@@ -166,7 +185,10 @@ class WebsocketRelayManager:
                 if stale_session_wait_logged_for != cfg.websocket_relay_session_id:
                     stale_session_wait_logged_for = None
 
-                if is_localhost_ws_url(cfg.websocket_relay_ws_base_url) and not localhost_warning_logged:
+                if (
+                    is_localhost_ws_url(cfg.websocket_relay_ws_base_url)
+                    and not localhost_warning_logged
+                ):
                     _emit(
                         f"[{_utc_now()}] websocket_relay.warn using localhost relay base URL "
                         f"({cfg.websocket_relay_ws_base_url}). If relay runs on another host, "
@@ -179,11 +201,16 @@ class WebsocketRelayManager:
 
                 connection = secrets.token_hex(16)
 
-                def _on_connected(active_cfg: WebsocketRelayConfig, connection=connection) -> None:
+                def _on_connected(
+                    active_cfg: WebsocketRelayConfig, connection=connection
+                ) -> None:
                     nonlocal connected_once, logged_connected_session_id
                     if self.mailbox is not None:
                         self.mailbox.state(connection, True)
-                    if logged_connected_session_id == active_cfg.websocket_relay_session_id:
+                    if (
+                        logged_connected_session_id
+                        == active_cfg.websocket_relay_session_id
+                    ):
                         return
                     _emit(
                         f"[{_utc_now()}] websocket_relay.connected "
@@ -198,9 +225,28 @@ class WebsocketRelayManager:
                     forward_observations=self.config.websocket_relay_forward_observations,
                     forward_commands=True,
                     on_connected=_on_connected,
-                    on_disconnected=(lambda connection=connection: self.mailbox.state(connection, False)) if self.mailbox is not None else None,
-                    on_command=(lambda payload, connection=connection: self.mailbox.command(connection, payload)) if self.mailbox is not None else None,
-                    observation_source=self.mailbox.take_observation if self.mailbox is not None else None,
+                    on_disconnected=(
+                        lambda connection=connection: self.mailbox.state(
+                            connection, False
+                        )
+                    )
+                    if self.mailbox is not None
+                    else None,
+                    on_command=(
+                        lambda payload, connection=connection: self.mailbox.command(
+                            connection, payload
+                        )
+                    )
+                    if self.mailbox is not None
+                    else None,
+                    observation_source=self.mailbox.take_observation
+                    if self.mailbox is not None
+                    else None,
+                    event_endpoint=self.event_endpoint,
+                    event_identity=self.event_identity,
+                    events_authorized=lambda connection=connection: (
+                        self.mailbox.events_authorized(connection)
+                    ),
                 )
                 try:
                     if not connecting_logged:
@@ -229,7 +275,7 @@ class WebsocketRelayManager:
                     await asyncio.sleep(retry_delay_s)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:  # noqa: BLE001
+                except Exception:  # noqa: BLE001
                     stale_session_wait_logged_for = None
                     if self._stop_event.is_set():
                         break
@@ -247,7 +293,7 @@ class WebsocketRelayManager:
                 f"[{_utc_now()}] websocket_relay.thread_failed "
                 f"error_type={type(exc).__name__} error={exc!r}"
             )
-            logging.warning("Websocket relay thread exited: %s", exc)
+            logger.warning("Websocket relay thread exited: %s", exc)
         finally:
             self._loop = self._runner_task = None
 
@@ -255,7 +301,7 @@ class WebsocketRelayManager:
 def is_localhost_ws_url(ws_base_url: str) -> bool:
     try:
         host = (urlparse(ws_base_url).hostname or "").strip().lower()
-    except Exception:
+    except ValueError:
         return False
     return host in {"127.0.0.1", "localhost", "::1"}
 
@@ -265,11 +311,12 @@ def _disconnect_reason(exc: websockets.ConnectionClosed) -> str:
 
 
 def _is_stale_session_disconnect(exc: websockets.ConnectionClosed) -> bool:
-    return exc.code == 1008 and _disconnect_reason(exc) in SESSION_RECOVERY_CLOSE_REASONS
+    return (
+        exc.code == 1008 and _disconnect_reason(exc) in SESSION_RECOVERY_CLOSE_REASONS
+    )
 
 
 def _disconnect_retry_delay(exc: websockets.ConnectionClosed) -> float:
     if _is_stale_session_disconnect(exc):
         return SESSION_RECOVERY_RETRY_DELAY_S
     return 1.0
-

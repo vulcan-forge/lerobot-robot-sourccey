@@ -13,7 +13,9 @@ from .config import WebsocketRelayConfig
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Diagnose Sourccey WebSocket connectivity without robot control.")
+    parser = argparse.ArgumentParser(
+        description="Diagnose Sourccey WebSocket connectivity without robot control."
+    )
     parser.add_argument(
         "--once",
         action="store_true",
@@ -39,7 +41,7 @@ def _utc_now() -> str:
 def _is_localhost_ws_url(ws_base_url: str) -> bool:
     try:
         host = (urlparse(ws_base_url).hostname or "").strip().lower()
-    except Exception:
+    except ValueError:
         return False
     return host in {"127.0.0.1", "localhost", "::1"}
 
@@ -77,16 +79,25 @@ def _summarize_ws_message(raw_message: str | bytes) -> str:
 async def _run_ws_probe(cfg: WebsocketRelayConfig) -> None:
     backoff_s = cfg.connect_retry_backoff_s
     max_backoff_s = max(cfg.connect_retry_backoff_s, cfg.connect_retry_max_backoff_s)
-    ping_interval = cfg.websocket_ping_interval_s if cfg.websocket_ping_interval_s > 0 else None
-    ping_timeout = cfg.websocket_ping_timeout_s if cfg.websocket_ping_timeout_s > 0 else None
+    ping_interval = (
+        cfg.websocket_ping_interval_s if cfg.websocket_ping_interval_s > 0 else None
+    )
+    ping_timeout = (
+        cfg.websocket_ping_timeout_s if cfg.websocket_ping_timeout_s > 0 else None
+    )
     redacted_ws_url = _redact_ws_url(cfg.ws_url)
 
     while True:
         ws = None
         try:
-            print(f"[{_utc_now()}] websocket_relay.ws_probe_connecting ws_url={redacted_ws_url}")
+            print(
+                f"[{_utc_now()}] websocket_relay.ws_probe_connecting ws_url={redacted_ws_url}"
+            )
             ws = await websockets.connect(
                 cfg.ws_url,
+                additional_headers={
+                    "Authorization": "Bearer " + cfg.websocket_relay_robot_token
+                },
                 max_size=2**22,
                 ping_interval=ping_interval,
                 ping_timeout=ping_timeout,
@@ -96,22 +107,31 @@ async def _run_ws_probe(cfg: WebsocketRelayConfig) -> None:
                 f"session_id={cfg.websocket_relay_session_id} robot_id={cfg.robot_id}"
             )
 
-            async def _heartbeat_loop() -> None:
+            async def _heartbeat_loop(connection) -> None:
                 while True:
                     await asyncio.sleep(cfg.heartbeat_seconds)
-                    assert ws is not None
-                    await ws.send('{"type":"heartbeat"}')
+                    await connection.send('{"type":"heartbeat"}')
                     print(f"[{_utc_now()}] websocket_relay.ws_probe_heartbeat_sent")
 
-            async def _receive_loop() -> None:
-                assert ws is not None
-                async for raw_message in ws:
+            async def _receive_loop(connection) -> None:
+                async for raw_message in connection:
                     print(
                         f"[{_utc_now()}] websocket_relay.ws_probe_message_in "
                         f"{_summarize_ws_message(raw_message)}"
                     )
 
-            await asyncio.gather(_heartbeat_loop(), _receive_loop())
+            tasks = [
+                asyncio.create_task(_heartbeat_loop(ws)),
+                asyncio.create_task(_receive_loop(ws)),
+            ]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -121,15 +141,17 @@ async def _run_ws_probe(cfg: WebsocketRelayConfig) -> None:
                 f"[{_utc_now()}] websocket_relay.ws_probe_failed "
                 f"retry_in_s={backoff_s:.1f} error_type={error_type} error={exc!r}"
             )
-            print(f"[{_utc_now()}] websocket_relay.ws_probe_failed_traceback\n{error_traceback}")
+            print(
+                f"[{_utc_now()}] websocket_relay.ws_probe_failed_traceback\n{error_traceback}"
+            )
             await asyncio.sleep(backoff_s)
             backoff_s = min(max_backoff_s, backoff_s * 2.0)
         finally:
             if ws is not None:
                 try:
                     await ws.close()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    print(f"WebSocket probe cleanup failed: {type(exc).__name__}")
 
 
 def main() -> None:
@@ -138,7 +160,9 @@ def main() -> None:
         raise SystemExit("--ws-only and --commands-only are mutually exclusive.")
 
     if not (args.once or args.ws_only):
-        raise SystemExit("Use sourccey-host for control; relay diagnostics support --once or --ws-only")
+        raise SystemExit(
+            "Use sourccey-host for control; relay diagnostics support --once or --ws-only"
+        )
 
     cfg = WebsocketRelayConfig.from_env()
     redacted_ws_url = _redact_ws_url(cfg.ws_url)
@@ -165,4 +189,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
