@@ -13,7 +13,6 @@ from lerobot_robot_sourccey.robots.protobuf.sourccey_protobuf import SourcceyPro
 from lerobot_robot_sourccey.robots.sourccey.host_control import (
     CommandSession,
     RelayMailbox,
-    SessionEnded,
 )
 from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.bridge import (
     WebsocketRelayBridge,
@@ -146,8 +145,8 @@ def test_websocket_transport_queues_commands_and_notifies_host_on_clean_disconne
                     await asyncio.wait_for(task, 4)
                     assert endpoints == {"actions", "observations", "events"}
                     assert inbox.connection() is None
-                    with pytest.raises(SessionEnded, match="connection changed"):
-                        gate.tick(inbox.connection())
+                    gate.tick(inbox.connection())
+                    assert not gate.closed
                     robot.stop_motion.assert_called_once()
                     assert receipt["rejected"]["error"] == "missing_command_deadline"
                     assert receipt["ack"]["stage"] == "queued"

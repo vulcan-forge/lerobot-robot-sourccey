@@ -287,3 +287,16 @@ def test_extra_wakes_never_reset_periodic_deadlines(monkeypatch):
     assert cadence.next == pytest.approx(100 + 1 / 30)
     assert cadence.due(100 + 1 / 30)
     assert cadence.next == pytest.approx(100 + 2 / 30)
+
+
+def test_watchdog_keeps_acceptance_on_and_only_explicit_stop_disarms(running_host):
+    with running_host() as host:
+        host.lan.send(command(host.robot, deadline=int(time.time() * 1000) + 60))
+        host.robot.until(lambda: bool(host.robot.writes))
+        host.robot.until(lambda: bool(host.robot.stops))
+        assert host.robot.actions_enabled
+        host.lan.send(command(host.robot, value=0.3, deadline=int(time.time() * 1000) + 300))
+        host.robot.until(lambda: len(host.robot.writes) == 2)
+        assert host.robot.actions_enabled
+        host.lan.send(command(host.robot, stop=True))
+        host.robot.until(lambda: not host.robot.actions_enabled)

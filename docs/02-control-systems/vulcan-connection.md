@@ -36,9 +36,9 @@ slew. An empty key list sends immediate zero while allowing mapper slew state to
 settle. Explicit action patches remain supported by the shared host. The app
 uses deadlines 250 ms ahead, bounded again on the host to 500 ms maximum. Clock
 offset comes from current observations. Stale/rejected commands and heartbeats
-cannot renew motion. The owning source losing its channel stops and disarms motor control. In
-observation mode the camera/sensor host stays running; it cannot auto-resume
-actions. Standalone legacy remote sessions still exit on terminal control errors.
+cannot renew motion. The owning source losing its channel stops physical motion while action
+acceptance stays enabled. Fresh input is required to move again; old motion is
+never replayed. Standalone legacy remote sessions still exit on terminal control errors.
 
 `robot.event.v1` contains the outer session ID and
 `event: {request_id, ttl_ms, command}`. The bridge overwrites local session/robot/
@@ -59,8 +59,7 @@ Local driving initializes neither audio nor cameras.
 `--mode observe --control-fd FD` starts only the observation owner. Its inherited
 local Unix datagram channel accepts `{ "actions": true }` or `{ "actions": false }`
 from the kiosk supervisor. Enabling constructs a camera-free motor controller;
-early/buffered actions are discarded. Disabling, watchdog expiry, stop or motor
-read failure releases that controller while observations continue. Unknown motor
+early/buffered actions are discarded. Explicit disabling, stop or motor read failure releases that controller while observations continue. A watchdog stops motion without releasing the controller. Unknown motor
 positions are absent from the Protobuf instead of fabricated zero readings.
 The profile `/etc/sourccey-kiosk/observations.json` controls automatic background
 viewing (`enabled: true` by default). Stopping the whole job suspends automatic

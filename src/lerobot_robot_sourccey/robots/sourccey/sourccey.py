@@ -512,7 +512,7 @@ class Sourccey(Robot):
                     logger.warning("Failed to hold %s arm during stop: %s", side, exc)
 
     def control_capabilities(self) -> dict:
-        return {"motion_commands": True, "stop_motion": True, "command_expiry": True, "neutral_release": True,
+        return {"motion_commands": True, "stop_motion": True, "command_expiry": True, "persistent_actions": True,
                 "base_ready": self._z_hardware_available,
                 "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
                 "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],

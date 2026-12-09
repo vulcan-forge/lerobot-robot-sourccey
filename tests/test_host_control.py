@@ -40,28 +40,30 @@ def packet(robot, action=None, deadline=0):
     return msg.SerializeToString()
 
 
-def test_first_valid_source_owns_control_until_a_new_session(session):
+def test_watchdog_stops_motion_but_keeps_acceptance_and_source_ownership(session):
     gate, robot, clock = session
     assert gate.accept(("cloud", "first"), packet(robot, deadline=100300))
     assert not gate.accept(("lan", None), packet(robot))
-    assert robot.send_action.call_count == 1
     clock.now += 0.5
-    with pytest.raises(SessionEnded):
-        gate.tick("first")
+    gate.tick("first")
     robot.stop_motion.assert_called_once()
-    with pytest.raises(SessionEnded):
-        gate.accept(("lan", None), packet(robot))
-    assert robot.send_action.call_count == 1
+    assert not gate.closed and gate.owner == ("cloud", "first")
+    gate.tick("first")
+    assert robot.stop_motion.call_count == 1
+    assert gate.accept(("cloud", "first"), packet(robot, deadline=100800))
+    assert robot.send_action.call_count == 2
 
 
-def test_cloud_loss_or_fast_reconnect_is_terminal(session):
+def test_cloud_loss_stops_motion_and_requires_fresh_authorized_input(session):
     gate, robot, _ = session
     assert gate.accept(("cloud", "first"), packet(robot, deadline=100300))
-    with pytest.raises(SessionEnded, match="connection changed"):
-        gate.tick("replacement")
-    with pytest.raises(SessionEnded):
-        gate.accept(("cloud", "replacement"), packet(robot, deadline=100300))
+    gate.tick("replacement")
+    robot.stop_motion.assert_called_once()
+    assert not gate.closed and gate.owner is None
+    assert not gate.accept(("cloud", "first"), packet(robot, deadline=100300), authorized=lambda: False)
     assert robot.send_action.call_count == 1
+    assert gate.accept(("cloud", "replacement"), packet(robot, deadline=100300))
+    assert robot.send_action.call_count == 2
 
 
 def test_rejected_cloud_and_heartbeat_messages_do_not_renew_lease(session):
@@ -71,8 +73,9 @@ def test_rejected_cloud_and_heartbeat_messages_do_not_renew_lease(session):
     assert not gate.accept(("cloud", "first"), packet(robot, deadline=100700))
     assert not gate.accept(("lan", None), b'{"type":"heartbeat"}')
     clock.now += 0.1
-    with pytest.raises(SessionEnded):
-        gate.tick()
+    gate.tick()
+    assert not gate.closed
+    robot.stop_motion.assert_called_once()
 
 
 @pytest.mark.parametrize("deadline", [0, 99999, 100000, 101000])
@@ -98,8 +101,8 @@ def test_arm_packets_cannot_keep_old_wheel_motion_alive(session):
         clock.now += 0.1
         gate.accept(("lan", None), packet(robot, {"left_shoulder_pan.pos": 10}))
     clock.now = 100.51
-    with pytest.raises(SessionEnded):
-        gate.tick()
+    gate.tick()
+    assert not gate.closed
     robot.stop_motion.assert_called_once()
 
 
@@ -244,8 +247,8 @@ def test_cloud_deadline_stops_without_waiting_for_a_full_watchdog(session):
     gate, robot, clock = session
     assert gate.accept(("cloud", "first"), packet(robot, deadline=100100))
     clock.now = 100.101
-    with pytest.raises(SessionEnded):
-        gate.tick("first")
+    gate.tick("first")
+    assert not gate.closed
     robot.stop_motion.assert_called_once()
 
 
@@ -267,7 +270,7 @@ def test_stopped_wheels_do_not_end_an_active_arm_session(session):
         clock.now += 0.1
         gate.accept(("lan", None), packet(robot, {"left_shoulder_pan.pos": 10}))
     gate.tick()
-    robot.stop_motion.assert_called_once()  # The neutral release itself stops motion.
+    robot.stop_motion.assert_not_called()  # Zero base velocity is an ordinary patch.
     assert not gate.closed
 
 
@@ -276,8 +279,9 @@ def test_partial_zero_does_not_clear_another_moving_axis_lease(session):
     gate.accept(("lan", None), packet(robot, {"x.vel": 1, "y.vel": 1}))
     gate.accept(("lan", None), packet(robot, {"x.vel": 0}))
     clock.now += 0.51
-    with pytest.raises(SessionEnded):
-        gate.tick()
+    gate.tick()
+    assert not gate.closed
+    robot.stop_motion.assert_called_once()
 
 
 @pytest.mark.parametrize("key", ["wa", "wd", "sa", "sd"])
@@ -290,22 +294,20 @@ def test_diagonal_local_inputs_keep_the_same_short_lived_lease(key):
     assert hold.current(1.4) == ""
 
 
-def test_neutral_release_stops_without_disarming_and_can_move_again(session):
+def test_zero_velocity_is_ordinary_input_and_does_not_stop_other_axes(session):
     gate, robot, clock = session
-    assert gate.accept(("lan", None), packet(robot, {"x.vel": 1, "z.pos": 20}))
+    gate.accept(("lan", None), packet(robot, {"x.vel": 1, "z.pos": 20}))
     clock.now += 0.1
-    neutral = {"x.vel": 0, "y.vel": 0, "theta.vel": 0}
-    assert gate.accept(("lan", None), packet(robot, neutral))
-    robot.stop_motion.assert_called_once()
-    assert gate.deadline == float("inf")
-    clock.now += 10
+    zero = {"x.vel": 0, "y.vel": 0, "theta.vel": 0}
+    assert gate.accept(("lan", None), packet(robot, zero))
+    robot.send_action.assert_called_with(zero)
+    robot.stop_motion.assert_not_called()
+    assert gate.lift_deadline == 100.5
+    clock.now += 1
     gate.tick()
-    assert not gate.closed
-    assert not gate.accept(("cloud", "other"), packet(robot, deadline=110300))
+    robot.stop_motion.assert_called_once()
+    assert gate.deadline == float("inf") and not gate.closed
     assert gate.accept(("lan", None), packet(robot))
-    clock.now += 0.6
-    with pytest.raises(SessionEnded, match="timed out"):
-        gate.tick()
 
 
 @pytest.mark.parametrize("action", [
@@ -318,14 +320,22 @@ def test_partial_or_mixed_zero_commands_do_not_release_lift_watchdog(session, ac
     clock.now += 0.4
     gate.accept(("lan", None), packet(robot, action))
     clock.now += 0.6
-    with pytest.raises(SessionEnded):
-        gate.tick()
+    gate.tick()
+    assert not gate.closed
+    robot.stop_motion.assert_called_once()
 
 
-def test_late_neutral_release_cannot_revive_expired_control(session):
+def test_expired_packets_cannot_resume_after_watchdog_but_fresh_input_can(session):
     gate, robot, clock = session
-    gate.accept(("lan", None), packet(robot))
+    old = packet(robot, deadline=100300)
+    gate.accept(("lan", None), old)
     clock.now += 0.6
+    gate.tick()
+    assert not gate.accept(("lan", None), old)
+    assert robot.send_action.call_count == 1
+    assert not gate.closed
+    assert gate.accept(("lan", None), packet(robot, deadline=100900))
+    with pytest.raises(SessionEnded, match="Explicit stop"):
+        gate.accept(("lan", None), packet(robot, {"stop_motion": True}))
     with pytest.raises(SessionEnded):
-        gate.accept(("lan", None), packet(robot, {"x.vel": 0, "y.vel": 0, "theta.vel": 0}))
-    assert gate.closed
+        gate.accept(("lan", None), packet(robot, deadline=100900))

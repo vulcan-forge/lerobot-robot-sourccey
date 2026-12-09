@@ -30,27 +30,26 @@ trusted-network protocol and zero-deadline compatibility; it does not provide
 individual authentication for clients sharing that transport. Use one authorized
 workstation on an isolated robot LAN.
 
-Hosts advertising `neutral_release: true` accept an exact action patch of
-`{"x.vel": 0, "y.vel": 0, "theta.vel": 0}` as a nonterminal release. It stops
-base/lift and holds arms, clears active command deadlines, and retains source
-ownership with actions enabled. No other action fields may be included.
-Validate the usual protocol, authorization and expiry first; a release arriving
-after an active deadline cannot revive the session. Explicit `stop_motion: true`
-still disarms. Older hosts must use their existing stop behavior.
+Hosts advertising `persistent_actions: true` keep action acceptance enabled
+between commands. Zero velocity is an ordinary base patch; there is no special
+release message. A lift jog ends by targeting its current measured position.
 
 The default watchdog is 500 ms. An arm-only command cannot refresh a previous
 base/lift lease. Invalid messages and WebSocket heartbeats do not refresh motion.
-Explicit stop, timeout, rejected hardware action or owning cloud connection loss
-ends the session. Standalone remote mode requires a new `sourccey-host`
-invocation; the kiosk disarms actions and requires an explicit start operation. Network reconnection cannot revive the old session.
+Timeout or owning cloud connection loss stops base/lift and holds arms, clears
+active motion deadlines, and leaves action acceptance enabled. No old motion is
+replayed. Cloud connection loss releases ownership; a fresh authorized connection
+must submit a new, unexpired command. Expiry retains the same source owner.
+Explicit `stop_motion: true` ends action acceptance and requires a new explicit
+start operation. Hardware failures and shutdown also end the session.
 Before any source claims control, the relay may retry without authorizing motion.
 
 The shared runtime stops the robot before closing the relay, telemetry and
 devices, including on initialization failure and termination. The supervisor and
 standalone host use the same hardware lock. The supervisor may restart observation-only viewing after a service failure;
-it never restarts motor actions. In `--mode observe`, watchdog/stop/error disarms
-the motor controller while cameras and sensors continue. Explicitly enable
-workstation actions again before sending new input.
+it never restarts motor actions. In `--mode observe`, explicit stop or hardware
+errors disarm the motor controller while cameras and sensors continue. A motion
+watchdog only stops movement; new input is still accepted.
 
 The kiosk uses `--mode observe` with a local supervisor channel. It initializes
 cameras and sensors without constructing motor devices. Explicit local enable
@@ -157,7 +156,7 @@ renewing the same held key only refreshes its existing deadman lease. The deskto
 mapper still uses elapsed monotonic time, preserves X/Y slew across rapid changes,
 and starts at the requested output from rest. No new startup ramp is enabled.
 LAN/cloud command validation, exclusive source ownership, short deadlines and
-terminal remote stop/disconnect/watchdog behavior are retained. A renewal after
+explicit remote stop and motion watchdog behavior are retained. A renewal after
 a kiosk press expires cannot restart it.
 
 Extra command wakeups do not cause extra camera, joint-state or telemetry reads,

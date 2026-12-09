@@ -152,7 +152,7 @@ class RelayMailbox:
 
 
 class CommandSession:
-    """First valid source owns this session until stop, loss or watchdog expiry."""
+    """Action acceptance persists; motion leases expire independently."""
 
     def __init__(self, robot, timeout_s=0.5, *, clock=None, wall_clock=None):
         if not math.isfinite(timeout_s) or timeout_s <= 0:
@@ -180,10 +180,16 @@ class CommandSession:
             default=math.inf,
         )
 
+    def halt(self):
+        """Stop physical motion without closing action acceptance."""
+        self.robot.stop_motion()
+        self._base_targets = dict.fromkeys(self._base_targets, 0.0)
+        self.command_deadline = self.motion_deadline = self.lift_deadline = None
+
     def end(self, reason):
         if not self.closed:
             self.closed = True
-            self.robot.stop_motion()
+            self.halt()
         raise SessionEnded(reason + ". Start a new control session.")
 
     def tick(self, cloud_connection=None):
@@ -194,15 +200,13 @@ class CommandSession:
             and self.owner[0] == "cloud"
             and self.owner[1] != cloud_connection
         ):
-            self.end("Cloud control connection changed")
-        now = self.clock()
-        for deadline in (
-            self.command_deadline,
-            self.motion_deadline,
-            self.lift_deadline,
-        ):
-            if deadline is not None and now >= deadline:
-                self.end("Control timed out")
+            self.halt()
+            # The retired connection cannot resume through the authorized mailbox.
+            # A fresh connection may claim control with a new, unexpired command.
+            self.owner = None
+            return
+        if self.clock() >= self.deadline:
+            self.halt()
 
     def accept(self, source, payload, *, authorized=lambda: True):
         if self.closed:
@@ -236,16 +240,6 @@ class CommandSession:
             return False
         if action.get("stop_motion"):
             self.end("Explicit stop received")
-        # A complete, zero-only base patch is an intentional neutral release.
-        # Stop lift/arms too, but retain source ownership and action acceptance.
-        # Partial zeros or mixed joint targets must not cancel active deadlines.
-        if set(action) == set(self._base_targets) and not any(action.values()):
-            self.robot.stop_motion()
-            self._base_targets = dict.fromkeys(self._base_targets, 0.0)
-            self.command_deadline = self.motion_deadline = self.lift_deadline = None
-            self.owner = source
-            self.last_command = self.clock()
-            return True
         if not self.robot.send_action(action):
             self.end("Robot rejected command")
         self.robot.update()

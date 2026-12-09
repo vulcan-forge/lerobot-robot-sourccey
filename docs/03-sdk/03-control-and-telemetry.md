@@ -12,18 +12,22 @@ additive action fields support remote manual control:
 
 - `stop_motion` (field 9), applied only when named in `update_fields`, stops base
   output, stops the lift position-controller thread, and loads current positions
-  as holding goals on torqued arms. It does not release holding torque.
+  as holding goals on torqued arms. On the shared host it also ends action acceptance until an explicit Start.
+  It does not release holding torque.
 - `expires_at_unix_ms` (field 10) rejects motor packets that have expired or are
   more than five seconds in the future. Zero preserves existing LeRobot clients.
   New UI clients must advertise/check the capability and use short deadlines.
 
 The host advertises capabilities and its wall clock through telemetry. Inkling
 uses that sample plus elapsed local monotonic time for a 300 ms wire deadline.
-It sends held base/lift input at up to 20 Hz with a 350 ms server lease; buttons,
+It sends held base/lift input at approximately 30 Hz with a 350 ms server lease; buttons,
 keyboard release, page blur/hiding, disconnect and stale observations cancel it.
 A stopped or reconnected client never resumes an old lease. The host's independent
 500 ms watchdog stops base/lift and holds active arm positions on command silence.
-The watchdog is armed only after the first valid, unexpired command.
+The watchdog is armed only after the first valid, unexpired command. Hosts
+advertising `persistent_actions: true` keep accepting actions after that motion
+stop. Normal release sends ordinary zero wheel velocities (and measured lift
+position when ending a jog); only explicit Stop ends action acceptance.
 
 Base X/Y/yaw are normalized motor commands, **not metres/second or radians/second**.
 Positive X is forward, positive Y left, positive yaw left. Manual Inkling controls
