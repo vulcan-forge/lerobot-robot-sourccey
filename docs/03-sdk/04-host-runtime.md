@@ -22,8 +22,9 @@ so rapid direction changes do not clear smoothing state.
 
 ## Remote ownership and expiry
 
-Local and remote are separate explicit sessions. In remote mode, the first
-valid command claims the existing LAN transport or a specific cloud connection.
+Standalone local and remote hosts are separate explicit sessions. The kiosk
+shares its observation host with touchscreen and workstation control. The first
+valid command claims the kiosk, existing LAN transport or a specific cloud connection.
 The other source cannot take over or refresh its watchdog. LAN retains its
 trusted-network protocol and zero-deadline compatibility; it does not provide
 individual authentication for clients sharing that transport. Use one authorized
@@ -32,8 +33,8 @@ workstation on an isolated robot LAN.
 The default watchdog is 500 ms. An arm-only command cannot refresh a previous
 base/lift lease. Invalid messages and WebSocket heartbeats do not refresh motion.
 Explicit stop, timeout, rejected hardware action or owning cloud connection loss
-ends the session. A new `sourccey-host` invocation is required; the kiosk presents
-an explicit start operation. Network reconnection cannot revive the old session.
+ends the session. Standalone remote mode requires a new `sourccey-host`
+invocation; the kiosk disarms actions and requires an explicit start operation. Network reconnection cannot revive the old session.
 Before any source claims control, the relay may retry without authorizing motion.
 
 The shared runtime stops the robot before closing the relay, telemetry and
@@ -78,3 +79,15 @@ connection and relay cancellation. Physical Pi timing and cloud deployment
 compatibility still require commissioning.
 
 Local input also accepts `wa`, `wd`, `sa` and `sd` for diagonal driving. These use the same desktop keyboard mapper, slew and expiring press lease. An expired or released press cannot be renewed by a delayed UI packet.
+
+## Touchscreen driving during action acceptance
+
+The supervised observation host accepts expiring kiosk drive packets over its
+inherited Unix datagram channel while actions are explicitly enabled. No second
+hardware owner or LAN client is started. The first valid kiosk/LAN/cloud input
+source owns that action session. Kiosk input uses the unchanged desktop keyboard
+mapper, speeds and X/Y slew; lift-only input never sends wheel targets. Release
+and the 300 ms deadman stop movement. An expired press cannot be renewed. Kiosk
+ownership remains until action disable/enable, so queued workstation commands
+cannot take over on release. Conversely, workstation ownership rejects kiosk
+input. Enable/disable clears held input; observations remain available.

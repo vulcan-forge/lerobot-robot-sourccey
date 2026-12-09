@@ -18,42 +18,35 @@ from .modules.telemetry import TelemetryMonitor
 from .sourccey import Sourccey
 
 
-def local(robot, monitor, *, channel, publish=lambda *_: None):
-    from lerobot_robot_sourccey.robots.sourccey.sourccey_client import (
-        SourcceyClient,
-        SourcceyClientConfig,
-    )
+class KioskDrive:
+    """Desktop input mapping on the hardware thread, with an expiring deadman."""
 
-    # Reuse the package's speed and lift mapping only. No network client connects.
-    mapping = SourcceyClient(
-        SourcceyClientConfig(id="sourccey", remote_ip="127.0.0.1", cameras={})
-    )
-    channel.setblocking(False)
-    hold = LocalHold()
-    previous = ""
-    last_sample = 0.0
-    while True:
-        start = time.monotonic()
-        if previous and not hold.current(start):
-            robot.stop_motion()
-            previous = ""
-        for _ in range(32):
-            try:
-                packet = channel.recv(2048)
-            except BlockingIOError:
-                break
-            if not packet:
-                raise SessionEnded("Local control channel closed")
-            hold.accept(json.loads(packet), time.monotonic())
+    def __init__(self, robot):
+        from .sourccey_client import SourcceyClient, SourcceyClientConfig
+
+        self.robot = robot
+        self.mapping = SourcceyClient(
+            SourcceyClientConfig(id="sourccey", remote_ip="127.0.0.1", cameras={})
+        )
+        self.hold = LocalHold()
+        self.previous = ""
+
+    def expire(self):
+        if self.previous and not self.hold.current(time.monotonic()):
+            self.robot.stop_motion()
+            self.previous = ""
+
+    def tick(self):
+        robot, mapping, hold = self.robot, self.mapping, self.hold
         key = hold.current(time.monotonic())
+        previous = self.previous
         if (
             previous
             and previous != key
             and (not key or key in ("q", "e") or previous in ("q", "e"))
         ):
             robot.stop_motion()
-        # Reuse the desktop mapper every tick, including while released. Its
-        # virtual velocity decays normally while the hardware stop stays immediate.
+        # Keep the original desktop slew, including its decay while released.
         if previous != key:
             mapping._z_pos_cmd_initialized = False
         if key:
@@ -66,7 +59,9 @@ def local(robot, monitor, *, channel, publish=lambda *_: None):
         position = float(robot.z_actuator.read_position()) if lift else None
         if lift and not math.isfinite(position):
             raise ValueError("No lift position")
-        action = mapping._from_keyboard_to_base_action(list(key) if key else [], position)
+        action = mapping._from_keyboard_to_base_action(
+            list(key) if key else [], position
+        )
         if key:
             command = {
                 k: v
@@ -76,7 +71,26 @@ def local(robot, monitor, *, channel, publish=lambda *_: None):
             if not hold.current(time.monotonic()) or not robot.send_action(command):
                 raise RuntimeError("Drive input expired or failed")
             robot.update()
-        previous = key
+        self.previous = key
+
+
+def local(robot, monitor, *, channel, publish=lambda *_: None):
+    channel.setblocking(False)
+    drive = KioskDrive(robot)
+    last_sample = 0.0
+    while True:
+        start = time.monotonic()
+        # Stop an expired input before reading renewals; an old press stays closed.
+        drive.expire()
+        for _ in range(32):
+            try:
+                packet = channel.recv(2048)
+            except BlockingIOError:
+                break
+            if not packet:
+                raise SessionEnded("Local control channel closed")
+            drive.hold.accept(json.loads(packet), time.monotonic())
+        drive.tick()
         if start - last_sample > 0.3:
             publish(robot, monitor.snapshot())
             last_sample = start
@@ -113,6 +127,8 @@ def remote(
     stack.callback(stop_relay, relay)
     session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
     observing = observation_only
+    drive = None
+    control_request = None
     mailbox.viewing(observing)
     if control_channel is not None:
         control_channel.setblocking(False)
@@ -122,6 +138,7 @@ def remote(
     while observing or time.monotonic() - started < config.connection_time_s:
         start = time.monotonic()
         changed = False
+        manual_packet = None
         if observing and control_channel is not None:
             try:
                 packet = control_channel.recv(2048)
@@ -129,17 +146,35 @@ def remote(
                 packet = None
             if packet:
                 request = json.loads(packet)
-                if request == {"actions": True}:
+                action_request = (
+                    isinstance(request, dict)
+                    and set(request) <= {"actions", "request_id"}
+                    and type(request.get("actions")) is bool
+                    and (
+                        request.get("request_id") is None
+                        or (
+                            isinstance(request["request_id"], str)
+                            and 1 <= len(request["request_id"]) <= 64
+                        )
+                    )
+                )
+                if action_request:
+                    control_request = request.get("request_id")
+                if action_request and request["actions"]:
                     try:
                         robot.enable_actions()
                     except Exception as exc:  # noqa: BLE001
                         robot.control_error = str(exc)[:200]
-                elif request == {"actions": False}:
+                elif action_request:
                     robot.disable_actions()
+                elif isinstance(request, list):
+                    manual_packet = request
                 else:
                     raise ValueError("Invalid observation host control packet")
-                session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
-                changed = True
+                if manual_packet is None:
+                    drive = None
+                    session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
+                    changed = True
         generation, cloud_command = mailbox.take_command()
         poll_relay(relay)
         try:
@@ -151,6 +186,19 @@ def remote(
         if enabled and not changed:
             try:
                 session.tick(generation)
+                if drive is not None:
+                    drive.expire()
+                if manual_packet is not None and session.owner in (
+                    None,
+                    ("kiosk", None),
+                ):
+                    if drive is None:
+                        drive = KioskDrive(robot.controller)
+                    drive.hold.accept(manual_packet, time.monotonic())
+                    if drive.hold.current(time.monotonic()):
+                        session.owner = ("kiosk", None)
+                if session.owner == ("kiosk", None) and drive is not None:
+                    drive.tick()
                 if raw is not None:
                     session.accept(("lan", None), raw)
                 if cloud_command is not None:
@@ -164,12 +212,16 @@ def remote(
                     )
                 generation = mailbox.connection()
                 session.tick(generation)
-            except SessionEnded as exc:
+            except (SessionEnded, RuntimeError, ValueError) as exc:
                 if not observing:
                     raise
                 robot.disable_actions()
+                drive = None
                 robot.control_error = str(exc)[:200]
                 session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
+        if not enabled:
+            drive = None
+            session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
         mailbox.control(session.owner, session.command_deadline)
         obs = robot.get_observation()
         generation = mailbox.connection()
@@ -184,6 +236,7 @@ def remote(
             host_time_ms=int(time.time() * 1000),
             control={
                 "owner": session.owner[0] if session.owner else None,
+                "request_id": control_request,
                 "actions_enabled": not observing or robot.actions_enabled,
                 "error": robot.control_error if observing else "",
             },

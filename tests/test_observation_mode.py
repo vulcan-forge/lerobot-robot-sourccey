@@ -63,7 +63,7 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
     channel = Mock()
     channel.recv.side_effect = [
         BlockingIOError(),
-        b'{"actions":true}',
+        b'{"actions":true,"request_id":"enable-1"}',
         BlockingIOError(),
         BlockingIOError(),
         BlockingIOError(),
@@ -112,6 +112,13 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
         False,
         False,
     ]
+    assert [status["telemetry"]["control"]["request_id"] for _, status in states] == [
+        None,
+        "enable-1",
+        "enable-1",
+        "enable-1",
+        "enable-1",
+    ]
     assert all(len(state.cameras) == 1 for state, _ in states)
     assert not states[0][0].HasField("base_velocity")
     assert not states[-1][0].HasField("left_arm_joints")
@@ -142,3 +149,149 @@ def test_partial_motor_connect_failure_closes_connected_devices():
     robot.dc_motors_controller.disconnect.assert_called_once()
     robot.z_actuator.disconnect.assert_called_once()
     camera.disconnect.assert_called_once()
+
+
+def run_manual_frames(monkeypatch, inputs, network=None):
+    """Exercise the real observation loop and desktop mapper with simulated devices."""
+    import json
+
+    import zmq
+
+    controller = Mock()
+    controller.control_capabilities.return_value = {
+        "base_ready": True,
+        "lift_ready": True,
+        "arms": {side: {"ready": True} for side in ("left", "right")},
+    }
+    controller.z_actuator.read_position.return_value = 0.0
+    controller.get_observation.return_value = {"x.vel": 0.0}
+    monkeypatch.setattr(observations, "make_cameras_from_configs", lambda _: {})
+    monkeypatch.setattr(observations, "Sourccey", lambda _: controller)
+    robot = observations.ObservationRobot(SourcceyConfig(cameras={}))
+    host, channel = Mock(), Mock()
+    host.event_channel = None
+    host.zmq_observation_socket.poll.return_value = False
+    frame = [0]
+    now = lambda: 100.0 + frame[0] * 0.11
+    monkeypatch.setattr(host_runtime.time, "monotonic", now)
+    monkeypatch.setattr(host_runtime.time, "time", now)
+    commands, stops, statuses = [], [], []
+    controller.send_action.side_effect = lambda action: (
+        commands.append((frame[0], action)) or True
+    )
+    controller.stop_motion.side_effect = lambda: stops.append(frame[0])
+
+    def receive(_):
+        item = inputs[frame[0]]
+        if item is None:
+            raise BlockingIOError
+        if isinstance(item, tuple):
+            key, press, begin, duration = item
+            item = [key, now() + duration, press, 0, begin]
+        return json.dumps(item).encode()
+
+    channel.recv.side_effect = receive
+    mailbox = RelayMailbox()
+    if network == "cloud":
+        mailbox.state("viewer", True)
+
+    def network_packet(*_):
+        packet = robot.protobuf_converter.action_to_protobuf({"x.vel": 0.123})
+        if network == "cloud":
+            packet.expires_at_unix_ms = int((now() + 0.3) * 1000)
+            mailbox.command("viewer", packet.SerializeToString())
+        elif network == "lan":
+            return packet.SerializeToString()
+        raise zmq.Again
+
+    host.zmq_cmd_socket.recv.side_effect = network_packet
+    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: mailbox)
+    monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
+    monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
+
+    def sleep(_):
+        statuses.append((robot.actions_enabled, mailbox._owner))
+        frame[0] += 1
+        if frame[0] == len(inputs):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(host_runtime.time, "sleep", sleep)
+    with ExitStack() as stack, pytest.raises(KeyboardInterrupt):
+        host_runtime.remote(
+            robot,
+            SourcceyHostConfig(),
+            Mock(snapshot=dict),
+            stack,
+            control_channel=channel,
+            observation_only=True,
+        )
+    robot.disconnect()
+    return commands, stops, statuses
+
+
+@pytest.mark.parametrize("source", ["lan", "cloud"])
+def test_kiosk_owns_session_and_cannot_be_overwritten_by_network(monkeypatch, source):
+    commands, stops, statuses = run_manual_frames(
+        monkeypatch,
+        [
+            {"actions": True},
+            ("w", 1, True, 0.3),
+            ("w", 1, False, 0.3),
+            ("", 1, False, 0.3),
+            None,
+            {"actions": False},
+            {"actions": True},
+            None,
+            None,
+        ],
+        network=source,
+    )
+    assert [frame for frame, _ in commands] == [1, 2, 7, 8]
+    assert commands[0][1]["x.vel"] == pytest.approx(0.8)
+    assert commands[-1][1]["x.vel"] == pytest.approx(0.123)
+    assert 3 in stops
+    assert all(owner == ("kiosk", None) for _, owner in statuses[1:5])
+    assert not statuses[5][0]
+
+
+def test_workstation_owner_rejects_touchscreen_input(monkeypatch):
+    commands, _, statuses = run_manual_frames(
+        monkeypatch,
+        [
+            {"actions": True},
+            None,
+            ("q", 1, True, 0.3),
+            None,
+        ],
+        network="lan",
+    )
+    assert len(commands) == 3
+    assert all(command == {"x.vel": pytest.approx(0.123)} for _, command in commands)
+    assert all(owner == ("lan", None) for _, owner in statuses[1:])
+
+
+def test_kiosk_release_expiry_and_lift_do_not_replay_or_open_another_host(monkeypatch):
+    commands, stops, statuses = run_manual_frames(
+        monkeypatch,
+        [
+            ("w", 1, True, 0.3),  # disabled: discarded
+            {"actions": True},
+            ("w", 2, True, 0.15),
+            None,
+            None,
+            ("w", 2, False, 0.3),  # expired press cannot resume
+            ("q", 3, True, 0.3),
+            ("e", 4, True, 0.3),
+            ("", 4, False, 0.3),
+            {"actions": False},
+            ("w", 5, True, 0.3),
+            {"actions": True},
+            None,
+        ],
+    )
+    assert [frame for frame, _ in commands] == [2, 3, 6, 7]
+    assert 4 in stops and 8 in stops
+    assert all(
+        set(action) == {"z.pos"} for frame, action in commands if frame in (6, 7)
+    )
+    assert statuses[-1] == (True, None)
