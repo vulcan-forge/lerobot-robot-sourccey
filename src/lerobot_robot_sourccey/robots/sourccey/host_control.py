@@ -62,7 +62,8 @@ class LocalHold:
 class RelayMailbox:
     """One pending cloud command and observation; no hardware access or backlog."""
 
-    def __init__(self):
+    def __init__(self, *, notify=lambda: None):
+        self._notify = notify
         self._lock = threading.Lock()
         self._connection = None
         self._command = None
@@ -82,6 +83,8 @@ class RelayMailbox:
                 self._command = None
                 self._stop_pending = False
 
+        self._notify()
+
     def command(self, connection, payload):
         with self._lock:
             if (
@@ -98,7 +101,8 @@ class RelayMailbox:
                 return False
             self._command = (connection, payload)
             self._stop_pending = bool(stop)
-            return True
+        self._notify()
+        return True
 
     def take_command(self):
         with self._lock:
@@ -160,6 +164,21 @@ class CommandSession:
         self.command_deadline = self.motion_deadline = self.lift_deadline = None
         self._base_targets = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
         self.closed = False
+
+    @property
+    def deadline(self):
+        return min(
+            (
+                value
+                for value in (
+                    self.command_deadline,
+                    self.motion_deadline,
+                    self.lift_deadline,
+                )
+                if value is not None
+            ),
+            default=math.inf,
+        )
 
     def end(self, reason):
         if not self.closed:

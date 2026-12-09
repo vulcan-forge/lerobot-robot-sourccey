@@ -1,6 +1,6 @@
 # Shared host runtime
 
-Sourccey 0.2.15 uses one `host_runtime.run_session()` implementation for the
+Sourccey 0.2.16 uses one `host_runtime.run_session()` implementation for the
 standalone `sourccey-host` command and the robot kiosk. The package owns local
 keyboard mapping, LAN sockets, the WebSocket adapter, telemetry and device
 cleanup. The kiosk supervisor supplies an inherited control channel, status
@@ -131,3 +131,32 @@ recovery, stale generations and bounded shutdown. The 30 Hz command cadence and
 desktop wheel mapper are unchanged. Serial reads and camera snapshot retrieval
 remain on the host thread; this is not a hard real-time guarantee or a measured
 Pi latency improvement. Benchmark those remaining waits on hardware separately.
+
+## Command-triggered host wakeups
+
+The hardware thread waits in a `zmq.Poller` for the inherited kiosk channel,
+LAN command socket, or a coalesced notification from the cloud mailbox. Cloud
+commands and connection changes notify via a native socket pair; relay threads
+never operate the host's ZMQ sockets or motor devices. Command arrival wakes the
+host without waiting for the next periodic observation tick. The wait also ends
+at the earliest kiosk press, command, moving-base or lift deadline. Closed
+control channels end the host session. Notifications are bounded and late relay
+callbacks after shutdown are harmless.
+
+Periodic mapper ticks and observation reads retain their configured cadence
+(30 Hz by default). A new kiosk direction/speed or release is applied immediately;
+renewing the same held key only refreshes its existing deadman lease. The desktop
+mapper still uses elapsed monotonic time, preserves X/Y slew across rapid changes,
+and starts at the requested output from rest. No new startup ramp is enabled.
+LAN/cloud command validation, exclusive source ownership, short deadlines and
+terminal remote stop/disconnect/watchdog behavior are retained. A renewal after
+a kiosk press expires cannot restart it.
+
+Extra command wakeups do not cause extra camera, joint-state or telemetry reads,
+encoding submissions, or relay maintenance. Serial/device calls already running
+on the owner thread can still delay processing; this is not a hard real-time
+guarantee. Physical latency remains to be measured on the Pi. Real Unix/ZMQ tests
+exercise arrival, release, cloud disconnect, all source deadlines and non-owner
+input, with periodic observations deliberately slowed to prove independent
+command handling. Regression tests compare irregular input timing directly with
+the unchanged desktop mapper and keep stalled-codec coverage.

@@ -13,6 +13,7 @@ import zmq
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .host_control import CommandSession, LocalHold, RelayMailbox, SessionEnded
 from .host_observations import ObservationPipeline
+from .host_wake import Cadence, HostWake
 from .modules.host.transport import SourcceyHost
 from .modules.relay import poll_relay, start_relay, stop_relay
 from .modules.telemetry import TelemetryMonitor
@@ -36,6 +37,12 @@ class KioskDrive:
         if self.previous and not self.hold.current(time.monotonic()):
             self.robot.stop_motion()
             self.previous = ""
+
+    def changed(self):
+        key = self.hold.current(time.monotonic())
+        return key != self.previous or (
+            bool(key) and self.hold.speed != self.mapping.speed_index
+        )
 
     def tick(self):
         robot, mapping, hold = self.robot, self.mapping, self.hold
@@ -78,24 +85,32 @@ class KioskDrive:
 def local(robot, monitor, *, channel, publish=lambda *_: None):
     channel.setblocking(False)
     drive = KioskDrive(robot)
+    cadence = Cadence(30)
     last_sample = 0.0
-    while True:
-        start = time.monotonic()
-        # Stop an expired input before reading renewals; an old press stays closed.
-        drive.expire()
-        for _ in range(32):
-            try:
-                packet = channel.recv(2048)
-            except BlockingIOError:
-                break
-            if not packet:
-                raise SessionEnded("Local control channel closed")
-            drive.hold.accept(json.loads(packet), time.monotonic())
-        drive.tick()
-        if start - last_sample > 0.3:
-            publish(robot, monitor.snapshot())
-            last_sample = start
-        time.sleep(max(0, 1 / 30 - (time.monotonic() - start)))
+    with ExitStack() as stack:
+        wake = HostWake(channel=channel)
+        stack.callback(wake.close)
+        while True:
+            start = time.monotonic()
+            drive.expire()
+            periodic = cadence.due(start)
+            for _ in range(32):
+                try:
+                    packet = channel.recv(2048)
+                except BlockingIOError:
+                    break
+                if not packet:
+                    raise SessionEnded("Local control channel closed")
+                drive.hold.accept(json.loads(packet), time.monotonic())
+            if periodic or drive.changed():
+                drive.tick()
+            if start - last_sample > 0.3:
+                publish(robot, monitor.snapshot())
+                last_sample = start
+            deadline = (
+                drive.hold.until if drive.previous or drive.hold.key else math.inf
+            )
+            wake.wait(min(cadence.next, deadline))
 
 
 def remote(
@@ -110,7 +125,9 @@ def remote(
 ):
     host = SourcceyHost(config)
     stack.callback(host.disconnect)
-    mailbox = RelayMailbox()
+    wake = HostWake(lan=host.zmq_cmd_socket, channel=control_channel)
+    stack.callback(wake.close)
+    mailbox = RelayMailbox(notify=wake.notify)
     relay = start_relay(
         config,
         mailbox=mailbox,
@@ -138,9 +155,12 @@ def remote(
     last_sample = last_frame = 0.0
     frames = {}
     previous_control = None
+    drive_cadence = Cadence(config.max_loop_freq_hz)
+    observation_cadence = Cadence(config.max_loop_freq_hz)
     started = time.monotonic()
     while observing or time.monotonic() - started < config.connection_time_s:
         start = time.monotonic()
+        periodic = drive_cadence.due(start)
         changed = False
         manual_packet = None
         if observing and control_channel is not None:
@@ -148,6 +168,8 @@ def remote(
                 packet = control_channel.recv(2048)
             except BlockingIOError:
                 packet = None
+            if packet == b"":
+                raise SessionEnded("Local control channel closed")
             if packet:
                 request = json.loads(packet)
                 action_request = (
@@ -180,7 +202,6 @@ def remote(
                     session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
                     changed = True
         generation, cloud_command = mailbox.take_command()
-        poll_relay(relay)
         try:
             raw = host.zmq_cmd_socket.recv(zmq.NOBLOCK)
         except zmq.Again:
@@ -201,7 +222,11 @@ def remote(
                     drive.hold.accept(manual_packet, time.monotonic())
                     if drive.hold.current(time.monotonic()):
                         session.owner = ("kiosk", None)
-                if session.owner == ("kiosk", None) and drive is not None:
+                if (
+                    session.owner == ("kiosk", None)
+                    and drive is not None
+                    and (periodic or drive.changed())
+                ):
                     drive.tick()
                 if raw is not None:
                     session.accept(("lan", None), raw)
@@ -227,67 +252,83 @@ def remote(
             drive = None
             session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
         mailbox.control(session.owner, session.command_deadline)
-        obs = robot.get_observation()
-        generation = mailbox.connection()
-        if not observing:
-            session.tick(generation)
-        if not obs and not observing:
-            raise SessionEnded("No robot observation")
-        telemetry = monitor.snapshot()
-        telemetry.update(
-            cameras=dict(robot._camera_health),
-            capabilities=robot.control_capabilities(),
-            host_time_ms=int(time.time() * 1000),
-            control={
-                "owner": session.owner[0] if session.owner else None,
-                "request_id": control_request,
-                "actions_enabled": not observing or robot.actions_enabled,
-                "error": robot.control_error if observing else "",
-            },
+        if observation_cadence.due(start):
+            poll_relay(relay)
+            obs = robot.get_observation()
+            generation = mailbox.connection()
+            if not observing:
+                session.tick(generation)
+            if not obs and not observing:
+                raise SessionEnded("No robot observation")
+            telemetry = monitor.snapshot()
+            telemetry.update(
+                cameras=dict(robot._camera_health),
+                capabilities=robot.control_capabilities(),
+                host_time_ms=int(time.time() * 1000),
+                control={
+                    "owner": session.owner[0] if session.owner else None,
+                    "request_id": control_request,
+                    "actions_enabled": not observing or robot.actions_enabled,
+                    "error": robot.control_error if observing else "",
+                },
+            )
+            telemetry["events"] = {
+                "enabled": bool(host.event_channel),
+                "session_id": config.events.session_id,
+                "robot_id": config.events.robot_id,
+                "profile_id": config.events.profile_id,
+                "playback_allowed": bool(
+                    config.events.local_audio
+                    and config.events.local_audio.playback_allowed
+                ),
+                "microphone_allowed": bool(
+                    config.events.local_audio
+                    and config.events.local_audio.microphone_allowed
+                ),
+            }
+            telemetry["observations"] = pipeline.health()
+            obs["telemetry"] = telemetry
+            if start - last_sample > 0.3:
+                publish(robot, telemetry)
+                last_sample = start
+            timestamps = {
+                k: getattr(cam, "latest_timestamp", None)
+                for k, cam in robot.cameras.items()
+            }
+            control = (
+                control_request,
+                not observing or robot.actions_enabled,
+                session.owner,
+            )
+            if (
+                timestamps != frames
+                or start - last_frame >= 0.1
+                or control != previous_control
+            ):
+                pipeline.submit(obs, timestamps, control, motor_fields=control[1])
+                frames, last_frame, previous_control = timestamps, start, control
+            packet = pipeline.take()
+            if packet is not None and packet.tag == control:
+                mailbox.observation(packet.raw, packet.status)
+                if host.zmq_observation_socket.poll(0, zmq.POLLOUT):
+                    try:
+                        host.zmq_observation_socket.send(packet.raw, zmq.NOBLOCK)
+                    except zmq.Again:
+                        pass
+        hold_deadline = (
+            drive.hold.until
+            if drive and (drive.previous or drive.hold.key)
+            else math.inf
         )
-        telemetry["events"] = {
-            "enabled": bool(host.event_channel),
-            "session_id": config.events.session_id,
-            "robot_id": config.events.robot_id,
-            "profile_id": config.events.profile_id,
-            "playback_allowed": bool(
-                config.events.local_audio and config.events.local_audio.playback_allowed
-            ),
-            "microphone_allowed": bool(
-                config.events.local_audio
-                and config.events.local_audio.microphone_allowed
-            ),
-        }
-        telemetry["observations"] = pipeline.health()
-        obs["telemetry"] = telemetry
-        if start - last_sample > 0.3:
-            publish(robot, telemetry)
-            last_sample = start
-        timestamps = {
-            k: getattr(cam, "latest_timestamp", None)
-            for k, cam in robot.cameras.items()
-        }
-        control = (
-            control_request,
-            not observing or robot.actions_enabled,
-            session.owner,
+        wake.wait(
+            min(
+                drive_cadence.next,
+                observation_cadence.next,
+                session.deadline,
+                hold_deadline,
+                started + config.connection_time_s if not observing else math.inf,
+            )
         )
-        if (
-            timestamps != frames
-            or start - last_frame >= 0.1
-            or control != previous_control
-        ):
-            pipeline.submit(obs, timestamps, control, motor_fields=control[1])
-            frames, last_frame, previous_control = timestamps, start, control
-        packet = pipeline.take()
-        if packet is not None and packet.tag == control:
-            mailbox.observation(packet.raw, packet.status)
-            if host.zmq_observation_socket.poll(0, zmq.POLLOUT):
-                try:
-                    host.zmq_observation_socket.send(packet.raw, zmq.NOBLOCK)
-                except zmq.Again:
-                    pass
-        time.sleep(max(0, 1 / config.max_loop_freq_hz - (time.monotonic() - start)))
 
 
 def status_sample(robot, telemetry):

@@ -12,6 +12,26 @@ from lerobot_robot_sourccey.robots.sourccey.config_sourccey import (
 from lerobot_robot_sourccey.robots.sourccey.host_control import RelayMailbox
 
 
+@pytest.fixture(autouse=True)
+def simulated_wait(monkeypatch):
+    # These scenarios advance a deterministic frame clock. Real fd wakeups are
+    # exercised separately in test_host_wake.py, without replacing the waiter.
+    class Wait:
+        def __init__(self, **_):
+            pass
+
+        def notify(self):
+            pass
+
+        def close(self):
+            pass
+
+        def wait(self, deadline):
+            host_runtime.time.sleep(max(0, deadline - host_runtime.time.monotonic()))
+
+    monkeypatch.setattr(host_runtime, "HostWake", Wait)
+
+
 def test_viewing_does_not_construct_motors_and_camera_failure_is_unknown(monkeypatch):
     camera, motor = Mock(), Mock()
     camera.read_latest.return_value = np.zeros((2, 2, 3), dtype=np.uint8)
@@ -78,7 +98,7 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
 
     monkeypatch.setattr(host_runtime.time, "sleep", sleep)
     monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
-    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: inbox)
+    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda **_: inbox)
     monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
 
     def record(_robot, telemetry):
@@ -196,7 +216,7 @@ def run_manual_frames(monkeypatch, inputs, network=None):
         raise zmq.Again
 
     host.zmq_cmd_socket.recv.side_effect = network_packet
-    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: mailbox)
+    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda **_: mailbox)
     monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
     monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
 
@@ -336,7 +356,7 @@ def test_motor_loop_and_stops_continue_while_observation_cpu_is_blocked(
     host.event_channel = None
     host.zmq_observation_socket.poll.return_value = True
     monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
-    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: mailbox)
+    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda **_: mailbox)
     monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
     frame = [0]
     now = lambda: 100 + frame[0] * 0.11
