@@ -12,6 +12,7 @@ import zmq
 
 from .config_sourccey import SourcceyConfig, SourcceyHostConfig
 from .host_control import CommandSession, LocalHold, RelayMailbox, SessionEnded
+from .host_observations import ObservationPipeline
 from .modules.host.transport import SourcceyHost
 from .modules.relay import poll_relay, start_relay, stop_relay
 from .modules.telemetry import TelemetryMonitor
@@ -125,6 +126,8 @@ def remote(
         },
     )
     stack.callback(stop_relay, relay)
+    pipeline = ObservationPipeline()
+    stack.callback(pipeline.close)
     session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
     observing = observation_only
     drive = None
@@ -134,6 +137,7 @@ def remote(
         control_channel.setblocking(False)
     last_sample = last_frame = 0.0
     frames = {}
+    previous_control = None
     started = time.monotonic()
     while observing or time.monotonic() - started < config.connection_time_s:
         start = time.monotonic()
@@ -254,6 +258,7 @@ def remote(
                 and config.events.local_audio.microphone_allowed
             ),
         }
+        telemetry["observations"] = pipeline.health()
         obs["telemetry"] = telemetry
         if start - last_sample > 0.3:
             publish(robot, telemetry)
@@ -262,32 +267,26 @@ def remote(
             k: getattr(cam, "latest_timestamp", None)
             for k, cam in robot.cameras.items()
         }
-        if timestamps != frames or start - last_frame >= 0.1:
-            state = robot.protobuf_converter.observation_to_protobuf(obs)
-            if observing and not robot.actions_enabled:
-                for field in (
-                    "left_arm_joints",
-                    "right_arm_joints",
-                    "base_velocity",
-                    "base_position",
-                ):
-                    state.ClearField(field)
-            raw_state = state.SerializeToString()
-            status = json.dumps(
-                {
-                    "type": "robot.status.v1",
-                    "host_time_ms": telemetry["host_time_ms"],
-                    "telemetry": telemetry,
-                },
-                allow_nan=False,
-            ).encode()
-            mailbox.observation(raw_state, status)
+        control = (
+            control_request,
+            not observing or robot.actions_enabled,
+            session.owner,
+        )
+        if (
+            timestamps != frames
+            or start - last_frame >= 0.1
+            or control != previous_control
+        ):
+            pipeline.submit(obs, timestamps, control, motor_fields=control[1])
+            frames, last_frame, previous_control = timestamps, start, control
+        packet = pipeline.take()
+        if packet is not None and packet.tag == control:
+            mailbox.observation(packet.raw, packet.status)
             if host.zmq_observation_socket.poll(0, zmq.POLLOUT):
                 try:
-                    host.zmq_observation_socket.send(raw_state, zmq.NOBLOCK)
+                    host.zmq_observation_socket.send(packet.raw, zmq.NOBLOCK)
                 except zmq.Again:
                     pass
-            frames, last_frame = timestamps, start
         time.sleep(max(0, 1 / config.max_loop_freq_hz - (time.monotonic() - start)))
 
 

@@ -1,6 +1,6 @@
 # Shared host runtime
 
-Sourccey 0.2.13 uses one `host_runtime.run_session()` implementation for the
+Sourccey 0.2.15 uses one `host_runtime.run_session()` implementation for the
 standalone `sourccey-host` command and the robot kiosk. The package owns local
 keyboard mapping, LAN sockets, the WebSocket adapter, telemetry and device
 cleanup. The kiosk supervisor supplies an inherited control channel, status
@@ -53,8 +53,7 @@ missing motor readings closes that controller while viewing continues.
 
 `WebsocketRelayBridge` requires host callbacks and cannot forward cloud commands
 into the LAN command socket. A bounded mailbox holds one command and one
-observation; old snapshots are replaced. The host serializes observation data
-once and gives independent copies to LAN and cloud, avoiding competing consumers.
+observation; old snapshots are replaced. An observation worker serializes each snapshot once; the host gives independent copies to LAN and cloud, avoiding competing consumers.
 Only the hardware thread dispatches motor commands.
 
 Cloud `robot.command.v1` messages require a fresh positive integer
@@ -91,3 +90,44 @@ and the 300 ms deadman stop movement. An expired press cannot be renewed. Kiosk
 ownership remains until action disable/enable, so queued workstation commands
 cannot take over on release. Conversely, workstation ownership rejects kiosk
 input. Enable/disable clears held input; observations remain available.
+
+## Observation processing outside the motor loop
+
+The shared host uses `host_observations.ObservationPipeline` in both remote and
+supervised observation mode. The hardware thread still owns motor reads/writes,
+command arbitration, slew, input expiry and watchdogs. It hands off read-only
+snapshots; no JPEG encoding or Protobuf/JSON observation serialization runs on
+that thread. Existing camera capture workers and the single hardware owner stay
+in place. ZMQ sockets remain exclusively on the host thread.
+
+Two independent daemon workers process JPEGs and serialize observations. Each
+has one in-flight job and one replaceable pending slot; the output also has one
+slot. Slow codecs discard intermediate raw snapshots instead of blocking motor
+commands or delaying fresh joint/control telemetry. The publisher can send fresh
+state without video, or reuse a recent encoded frame. Failed, unavailable, over
+budget or stale images are omitted rather than represented as live video.
+
+Protobuf and `robot.status.v1` formats are retained. `telemetry.video` reports
+per-camera health, frame receipt time on the host clock, and age in milliseconds.
+That receipt time describes when the host obtained a raw frame, not sensor
+exposure time. Encoded frames and completed state packets expire after 500 ms;
+serialization never refreshes their source timestamps. Camera capture health
+remains separate from encoder availability. `telemetry.observations` reports
+replaced pending snapshots and serialization/codec errors; changed errors also
+appear in service logs. Images share a bounded transport budget so a large JPEG
+cannot suppress fresh motor state.
+
+Results carry the action request ID, enabled state and control owner. The host
+drops a completed packet if that control generation changed, including disarm.
+Worker shutdown is bounded and suppresses late results. Workers never retain
+robot/controller objects, open devices or touch network sockets, so codec work
+cannot keep a hardware lock alive. Raw frame providers must replace published
+arrays rather than modify them in place, as the pinned OpenCV provider does.
+
+Tests deliberately block JPEG encoding and serialization while the actual host
+loop handles movement, release, press expiry and remote watchdog stops. Other
+tests cover queue replacement, JPEG round-trip, timestamps, size budgets, failure
+recovery, stale generations and bounded shutdown. The 30 Hz command cadence and
+desktop wheel mapper are unchanged. Serial reads and camera snapshot retrieval
+remain on the host thread; this is not a hard real-time guarantee or a measured
+Pi latency improvement. Benchmark those remaining waits on hardware separately.

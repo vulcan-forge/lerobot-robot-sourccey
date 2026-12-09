@@ -4,7 +4,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from lerobot_robot_sourccey.robots.protobuf.generated import sourccey_pb2
 from lerobot_robot_sourccey.robots.sourccey import host_runtime, observations
 from lerobot_robot_sourccey.robots.sourccey.config_sourccey import (
     SourcceyConfig,
@@ -73,7 +72,7 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
     monkeypatch.setattr(host_runtime.time, "monotonic", lambda: now[0])
 
     def sleep(_):
-        now[0] += 0.11
+        now[0] += 0.31
         if len(states) == 5:
             raise KeyboardInterrupt
 
@@ -81,17 +80,10 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
     monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
     monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: inbox)
     monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
-    save = inbox.observation
 
-    def record(raw, status):
-        import json
+    def record(_robot, telemetry):
+        states.append(telemetry)
 
-        states.append(
-            (sourccey_pb2.SourcceyRobotState.FromString(raw), json.loads(status))
-        )
-        save(raw, status)
-
-    inbox.observation = record
     monitor = Mock(snapshot=lambda: {"battery": {"healthy": False}})
     with ExitStack() as stack, pytest.raises(KeyboardInterrupt):
         host_runtime.remote(
@@ -101,27 +93,26 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
             stack,
             control_channel=channel,
             observation_only=True,
+            publish=record,
         )
     # The first action before enabling, and the action buffered during enabling, never execute.
     assert controller.send_action.call_count == 1
     assert controller.send_action.call_args.args[0] == {"x.vel": pytest.approx(0.4)}
-    assert [v[1]["telemetry"]["control"]["actions_enabled"] for v in states] == [
+    assert [v["control"]["actions_enabled"] for v in states] == [
         False,
         True,
         True,
         False,
         False,
     ]
-    assert [status["telemetry"]["control"]["request_id"] for _, status in states] == [
+    assert [status["control"]["request_id"] for status in states] == [
         None,
         "enable-1",
         "enable-1",
         "enable-1",
         "enable-1",
     ]
-    assert all(len(state.cameras) == 1 for state, _ in states)
-    assert not states[0][0].HasField("base_velocity")
-    assert not states[-1][0].HasField("left_arm_joints")
+    assert all(status["cameras"]["front"]["healthy"] for status in states)
     controller.disconnect.assert_called_once()
     factory.assert_called_once()
     # Events stay independently available to this authenticated viewer without a motor lease.
@@ -295,3 +286,205 @@ def test_kiosk_release_expiry_and_lift_do_not_replay_or_open_another_host(monkey
         set(action) == {"z.pos"} for frame, action in commands if frame in (6, 7)
     )
     assert statuses[-1] == (True, None)
+
+
+@pytest.mark.parametrize("stalled", ["jpeg", "serialization"])
+@pytest.mark.parametrize("operation", ["release", "expiry", "watchdog"])
+def test_motor_loop_and_stops_continue_while_observation_cpu_is_blocked(
+    monkeypatch, stalled, operation
+):
+    import json
+    import threading
+
+    import zmq
+
+    from lerobot_robot_sourccey.robots.protobuf.generated import sourccey_pb2
+    from lerobot_robot_sourccey.robots.sourccey import host_observations
+
+    entered, unblock = threading.Event(), threading.Event()
+    original = (
+        host_observations.encode_jpeg
+        if stalled == "jpeg"
+        else host_observations.serialize_snapshot
+    )
+
+    def block(*args):
+        entered.set()
+        assert unblock.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(
+        host_observations,
+        "encode_jpeg" if stalled == "jpeg" else "serialize_snapshot",
+        block,
+    )
+    camera, controller = Mock(), Mock()
+    camera.read_latest.return_value = np.zeros((2, 2, 3), dtype=np.uint8)
+    controller.control_capabilities.return_value = {
+        "base_ready": True,
+        "lift_ready": True,
+        "arms": {side: {"ready": True} for side in ("left", "right")},
+    }
+    controller.get_observation.return_value = {"x.vel": 0.0}
+    monkeypatch.setattr(
+        observations, "make_cameras_from_configs", lambda _: {"front": camera}
+    )
+    monkeypatch.setattr(observations, "Sourccey", lambda _: controller)
+    robot = observations.ObservationRobot(SourcceyConfig(cameras={}))
+    robot.connect()
+    host, channel, mailbox = Mock(), Mock(), RelayMailbox()
+    host.event_channel = None
+    host.zmq_observation_socket.poll.return_value = True
+    monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
+    monkeypatch.setattr(host_runtime, "RelayMailbox", lambda: mailbox)
+    monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
+    frame = [0]
+    now = lambda: 100 + frame[0] * 0.11
+    monkeypatch.setattr(host_runtime.time, "monotonic", now)
+    monkeypatch.setattr(host_runtime.time, "time", now)
+    owner = threading.get_ident()
+    commands, stops, packets = [], [], []
+    controller.send_action.side_effect = lambda action: (
+        commands.append((frame[0], threading.get_ident(), action)) or True
+    )
+    controller.stop_motion.side_effect = lambda: stops.append(
+        (frame[0], threading.get_ident())
+    )
+
+    def receive(_):
+        if frame[0] == 1:
+            return b'{"actions":true,"request_id":"explicit-enable"}'
+        if operation != "watchdog":
+            if frame[0] == 2:
+                return json.dumps(["w", now() + 0.15, 1, 0, True]).encode()
+            if operation == "release" and frame[0] == 3:
+                return json.dumps(["", now() + 0.3, 1, 0, False]).encode()
+            if frame[0] == 5:
+                # A late renewal cannot revive the released or expired press.
+                return json.dumps(["w", now() + 0.3, 1, 0, False]).encode()
+        raise BlockingIOError
+
+    channel.recv.side_effect = receive
+
+    def network(*_):
+        if operation == "watchdog" and frame[0] == 2:
+            return robot.protobuf_converter.action_to_protobuf(
+                {"x.vel": 0.4}
+            ).SerializeToString()
+        raise zmq.Again
+
+    host.zmq_cmd_socket.recv.side_effect = network
+    host.zmq_observation_socket.send.side_effect = lambda packet, _: packets.append(
+        packet
+    )
+
+    def sleep(_):
+        if frame[0] == 0:
+            assert entered.wait(2), "The real observation worker did not start"
+        assert not unblock.is_set()
+        # Let the independent publisher run; the codec remains blocked throughout.
+        threading.Event().wait(0.005)
+        frame[0] += 1
+        if frame[0] == 8:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(host_runtime.time, "sleep", sleep)
+    try:
+        with ExitStack() as stack, pytest.raises(KeyboardInterrupt):
+            host_runtime.remote(
+                robot,
+                SourcceyHostConfig(watchdog_timeout_ms=50),
+                Mock(snapshot=dict),
+                stack,
+                control_channel=channel,
+                observation_only=True,
+            )
+        assert commands
+        assert all(thread == owner for _, thread, _ in commands)
+        assert all(thread == owner for _, thread in stops)
+        assert [at for at, _, _ in commands] == (
+            [2, 3] if operation == "expiry" else [2]
+        )
+        stop_at = 4 if operation == "expiry" else 3
+        assert (stop_at, owner) in stops
+        if operation == "watchdog":
+            assert not robot.actions_enabled
+        if stalled == "jpeg":
+            assert packets, "Fresh observations must continue without encoded video"
+            statuses = [
+                json.loads(sourccey_pb2.SourcceyRobotState.FromString(p).telemetry_json)
+                for p in packets
+            ]
+            assert max(s["host_time_ms"] for s in statuses) >= 100400
+            assert all(
+                not sourccey_pb2.SourcceyRobotState.FromString(p).cameras
+                for p in packets
+            )
+    finally:
+        unblock.set()
+        robot.disconnect()
+
+
+def test_host_discards_results_from_previous_action_generation(monkeypatch):
+    """A pre-disarm encoded result must not re-advertise enabled actions."""
+    from types import SimpleNamespace
+
+    import zmq
+
+    controller = Mock()
+    controller.control_capabilities.return_value = {
+        "base_ready": True,
+        "lift_ready": False,
+        "arms": {side: {"ready": True} for side in ("left", "right")},
+    }
+    controller.get_observation.return_value = {"x.vel": 0.0}
+    monkeypatch.setattr(observations, "make_cameras_from_configs", lambda _: {})
+    monkeypatch.setattr(observations, "Sourccey", lambda _: controller)
+    robot = observations.ObservationRobot(SourcceyConfig(cameras={}))
+    host, channel, pipeline = Mock(), Mock(), Mock()
+    host.event_channel = None
+    host.zmq_cmd_socket.recv.side_effect = zmq.Again
+    host.zmq_observation_socket.poll.return_value = True
+    pipeline.health.return_value = {}
+    # Simulate completion of the expensive observation started during the old
+    # enabled generation, after the host has processed a disarm request.
+    pipeline.take.side_effect = [
+        None,
+        None,
+        SimpleNamespace(
+            tag=("enable", True, None),
+            raw=b"obsolete-enabled",
+            status=b"obsolete-status",
+        ),
+    ]
+    monkeypatch.setattr(host_runtime, "SourcceyHost", lambda _: host)
+    monkeypatch.setattr(host_runtime, "ObservationPipeline", lambda: pipeline)
+    monkeypatch.setattr(host_runtime, "start_relay", lambda *a, **kw: None)
+    channel.recv.side_effect = [
+        b'{"actions":true,"request_id":"enable"}',
+        BlockingIOError(),
+        b'{"actions":false,"request_id":"disable"}',
+    ]
+    frame = [0]
+    monkeypatch.setattr(host_runtime.time, "monotonic", lambda: 100 + frame[0] * 0.11)
+
+    def sleep(_):
+        frame[0] += 1
+        if frame[0] == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(host_runtime.time, "sleep", sleep)
+    with ExitStack() as stack, pytest.raises(KeyboardInterrupt):
+        host_runtime.remote(
+            robot,
+            SourcceyHostConfig(),
+            Mock(snapshot=dict),
+            stack,
+            control_channel=channel,
+            observation_only=True,
+        )
+    assert pipeline.submit.call_args.args[2] == ("disable", False, None)
+    host.zmq_observation_socket.send.assert_not_called()
+    assert not robot.actions_enabled
+    pipeline.close.assert_called_once()
+    robot.disconnect()
