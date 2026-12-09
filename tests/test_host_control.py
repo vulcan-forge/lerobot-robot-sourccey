@@ -277,3 +277,13 @@ def test_partial_zero_does_not_clear_another_moving_axis_lease(session):
     clock.now += 0.51
     with pytest.raises(SessionEnded):
         gate.tick()
+
+
+@pytest.mark.parametrize("key", ["wa", "wd", "sa", "sd"])
+def test_diagonal_local_inputs_keep_the_same_short_lived_lease(key):
+    hold = LocalHold()
+    hold.accept([key, 1.3, 1, 0, True], 1)
+    assert hold.current(1.2) == key
+    assert hold.current(1.31) == ""
+    hold.accept([key, 1.6, 1, 0, False], 1.4)
+    assert hold.current(1.4) == ""

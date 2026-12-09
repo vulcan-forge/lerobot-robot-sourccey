@@ -259,3 +259,60 @@ def test_pairing_after_observation_start_enables_the_relay_without_restarting_ho
     manager.set_force_autostart(True)
     manager.poll()
     start.assert_called_once()
+
+
+def test_custom_private_http_requires_explicit_local_pairing_opt_in(
+    monkeypatch, tmp_path
+):
+    from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay import (
+        config as module,
+    )
+
+    active = {
+        "websocket_relay_ws_base_url": "ws://192.168.1.220:3000",
+        "websocket_relay_session_id": "session",
+        "websocket_relay_robot_token": "test-token",
+        "robot_id": "robot",
+    }
+    lookup = Mock(return_value=active)
+    monkeypatch.setattr(module, "_fetch_active_robot_session", lookup)
+    path = tmp_path / "credentials.json"
+    monkeypatch.setenv("VULCAN_DEVICE_CREDENTIALS_PATH", str(path))
+    credentials = {
+        "protocol": "vulcan-robot/v1",
+        "relay_http_base_url": "http://192.168.1.220:3000",
+        "device_auth_token": "test-token",
+    }
+    path.write_text(json.dumps(credentials))
+    with pytest.raises(ValueError):
+        module.WebsocketRelayConfig.from_env()
+    credentials["allow_insecure_local"] = True
+    path.write_text(json.dumps(credentials))
+    cfg = module.WebsocketRelayConfig.from_env()
+    assert cfg.channel_url("observations").startswith(
+        "ws://192.168.1.220:3000/ws/robot/observations?"
+    )
+    assert lookup.call_args.kwargs["allow_insecure_local"] is True
+    cfg.websocket_relay_ws_base_url = "ws://example.com"
+    with pytest.raises(ValueError):
+        cfg.validate()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://example.com",
+        "http://0.0.0.0",
+        "http://224.0.0.1",
+        "https://user:password@example.com",
+    ],
+)
+def test_even_explicit_local_pairing_cannot_forward_a_token_to_public_http_or_embedded_credentials(
+    origin,
+):
+    from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.config import (
+        _fetch_active_robot_session,
+    )
+
+    with pytest.raises(ValueError):
+        _fetch_active_robot_session(origin, "test-token", allow_insecure_local=True)

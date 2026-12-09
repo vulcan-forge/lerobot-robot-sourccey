@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from dataclasses import dataclass
@@ -112,7 +113,9 @@ def _load_cloud_relay_defaults() -> dict[str, str]:
 
     try:
         active_session = _fetch_active_robot_session(
-            relay_http_base_url, device_auth_token
+            relay_http_base_url,
+            device_auth_token,
+            allow_insecure_local=credentials.get("allow_insecure_local") is True,
         )
     except NoActiveRobotSessionError:
         if credentials.get("protocol") == "vulcan-robot/v1":
@@ -134,6 +137,9 @@ def _load_cloud_relay_defaults() -> dict[str, str]:
         "websocket_relay_session_id": _json_str(
             active_session.get("websocket_relay_session_id") or saved_session_id
         ),
+        "allow_insecure_local": "true"
+        if credentials.get("allow_insecure_local") is True
+        else "false",
         "robot_id": _json_str(
             active_session.get("robot_id") or credentials.get("owned_robot_id")
         ),
@@ -141,7 +147,7 @@ def _load_cloud_relay_defaults() -> dict[str, str]:
 
 
 def _fetch_active_robot_session(
-    relay_http_base_url: str, device_auth_token: str
+    relay_http_base_url: str, device_auth_token: str, *, allow_insecure_local=False
 ) -> dict[str, str]:
     if not relay_http_base_url:
         return {}
@@ -159,7 +165,11 @@ def _fetch_active_robot_session(
         or not (
             origin.scheme == "https"
             or origin.scheme == "http"
-            and origin.hostname in ("localhost", "127.0.0.1", "::1")
+            and (
+                origin.hostname in ("localhost", "127.0.0.1", "::1")
+                or allow_insecure_local
+                and private_host(origin.hostname)
+            )
         )
     ):
         raise ValueError("Use an HTTPS robot service or HTTP loopback for development")
@@ -238,6 +248,14 @@ def _fetch_active_robot_session(
     }
 
 
+def private_host(host):
+    try:
+        value = ipaddress.ip_address(host)
+        return value.is_private and not value.is_unspecified and not value.is_multicast
+    except ValueError:
+        return False
+
+
 @dataclass(slots=True)
 class WebsocketRelayConfig:
     websocket_relay_ws_base_url: str
@@ -253,6 +271,7 @@ class WebsocketRelayConfig:
     websocket_ping_timeout_s: float
     log_actions: bool
     log_actions_interval_s: float
+    allow_insecure_local: bool = False
 
     @classmethod
     def from_env(cls) -> WebsocketRelayConfig:
@@ -338,6 +357,7 @@ class WebsocketRelayConfig:
             cfg.websocket_relay_session_id = cloud_defaults.get(
                 "websocket_relay_session_id", ""
             )
+        cfg.allow_insecure_local = cloud_defaults.get("allow_insecure_local") == "true"
         cfg.validate()
         return cfg
 
@@ -353,7 +373,11 @@ class WebsocketRelayConfig:
             or not (
                 origin.scheme == "wss"
                 or origin.scheme == "ws"
-                and origin.hostname in ("localhost", "127.0.0.1", "::1")
+                and (
+                    origin.hostname in ("localhost", "127.0.0.1", "::1")
+                    or self.allow_insecure_local
+                    and private_host(origin.hostname)
+                )
             )
         ):
             raise ValueError("Use a WSS origin or WS loopback for development")

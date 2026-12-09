@@ -1,6 +1,6 @@
 # Vulcan app connection
 
-Version 0.2.12 implements `vulcan-robot/v1` with separate actions, observations
+Version 0.2.13 implements `vulcan-robot/v1` with separate actions, observations
 and events WebSockets. The shared `sourccey-host` remains the only hardware owner;
 the relay passes commands through its bounded mailbox and forwards snapshots and
 requests to the existing event service.
@@ -24,7 +24,9 @@ protocol.
 
 All connections use the trusted saved service origin, WSS port 443, session ID
 and role `robot`. Bearer authentication is a header, never a URL query. HTTPS/WSS
-is required except HTTP/WS loopback for development. There is no saved-session
+is required for hosted origins. Explicit Local / Custom pairing may opt into
+HTTP/WS for a private numeric LAN host; public plaintext hosts and credential
+URLs are still rejected. Loopback development remains supported. There is no saved-session
 fallback after a new-protocol idle lookup. Redirects cannot forward credentials.
 
 Manual commands carry `manual: {keys: ["w"], speed: 0}` plus

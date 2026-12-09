@@ -36,7 +36,8 @@ class LocalHold:
             raise ValueError("Invalid local control packet")
         key, until, press, speed, begin = packet
         if (
-            key not in ("", "w", "a", "s", "d", "q", "e", "z", "x")
+            key
+            not in ("", "w", "a", "s", "d", "q", "e", "z", "x", "wa", "wd", "sa", "sd")
             or type(press) is not int
             or press < 1
             or type(speed) is not int

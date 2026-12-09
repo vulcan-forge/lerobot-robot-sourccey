@@ -66,7 +66,7 @@ def local(robot, monitor, *, channel, publish=lambda *_: None):
         position = float(robot.z_actuator.read_position()) if lift else None
         if lift and not math.isfinite(position):
             raise ValueError("No lift position")
-        action = mapping._from_keyboard_to_base_action([key] if key else [], position)
+        action = mapping._from_keyboard_to_base_action(list(key) if key else [], position)
         if key:
             command = {
                 k: v

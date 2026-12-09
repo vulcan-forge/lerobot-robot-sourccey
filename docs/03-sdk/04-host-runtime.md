@@ -1,6 +1,6 @@
 # Shared host runtime
 
-Sourccey 0.2.12 uses one `host_runtime.run_session()` implementation for the
+Sourccey 0.2.13 uses one `host_runtime.run_session()` implementation for the
 standalone `sourccey-host` command and the robot kiosk. The package owns local
 keyboard mapping, LAN sockets, the WebSocket adapter, telemetry and device
 cleanup. The kiosk supervisor supplies an inherited control channel, status
@@ -76,3 +76,5 @@ Regression tests exercise ownership, malformed/expired input, stale wheel
 leases during arm commands, lock exclusion, teardown, a real local WebSocket
 connection and relay cancellation. Physical Pi timing and cloud deployment
 compatibility still require commissioning.
+
+Local input also accepts `wa`, `wd`, `sa` and `sd` for diagonal driving. These use the same desktop keyboard mapper, slew and expiring press lease. An expired or released press cannot be renewed by a delayed UI packet.
