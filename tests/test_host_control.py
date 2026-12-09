@@ -267,7 +267,8 @@ def test_stopped_wheels_do_not_end_an_active_arm_session(session):
         clock.now += 0.1
         gate.accept(("lan", None), packet(robot, {"left_shoulder_pan.pos": 10}))
     gate.tick()
-    robot.stop_motion.assert_not_called()
+    robot.stop_motion.assert_called_once()  # The neutral release itself stops motion.
+    assert not gate.closed
 
 
 def test_partial_zero_does_not_clear_another_moving_axis_lease(session):
@@ -287,3 +288,44 @@ def test_diagonal_local_inputs_keep_the_same_short_lived_lease(key):
     assert hold.current(1.31) == ""
     hold.accept([key, 1.6, 1, 0, False], 1.4)
     assert hold.current(1.4) == ""
+
+
+def test_neutral_release_stops_without_disarming_and_can_move_again(session):
+    gate, robot, clock = session
+    assert gate.accept(("lan", None), packet(robot, {"x.vel": 1, "z.pos": 20}))
+    clock.now += 0.1
+    neutral = {"x.vel": 0, "y.vel": 0, "theta.vel": 0}
+    assert gate.accept(("lan", None), packet(robot, neutral))
+    robot.stop_motion.assert_called_once()
+    assert gate.deadline == float("inf")
+    clock.now += 10
+    gate.tick()
+    assert not gate.closed
+    assert not gate.accept(("cloud", "other"), packet(robot, deadline=110300))
+    assert gate.accept(("lan", None), packet(robot))
+    clock.now += 0.6
+    with pytest.raises(SessionEnded, match="timed out"):
+        gate.tick()
+
+
+@pytest.mark.parametrize("action", [
+    {"x.vel": 0},
+    {"x.vel": 0, "y.vel": 0, "theta.vel": 0, "z.pos": 20},
+])
+def test_partial_or_mixed_zero_commands_do_not_release_lift_watchdog(session, action):
+    gate, robot, clock = session
+    gate.accept(("lan", None), packet(robot, {"z.pos": 20}))
+    clock.now += 0.4
+    gate.accept(("lan", None), packet(robot, action))
+    clock.now += 0.6
+    with pytest.raises(SessionEnded):
+        gate.tick()
+
+
+def test_late_neutral_release_cannot_revive_expired_control(session):
+    gate, robot, clock = session
+    gate.accept(("lan", None), packet(robot))
+    clock.now += 0.6
+    with pytest.raises(SessionEnded):
+        gate.accept(("lan", None), packet(robot, {"x.vel": 0, "y.vel": 0, "theta.vel": 0}))
+    assert gate.closed

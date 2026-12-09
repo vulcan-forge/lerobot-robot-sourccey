@@ -30,6 +30,14 @@ trusted-network protocol and zero-deadline compatibility; it does not provide
 individual authentication for clients sharing that transport. Use one authorized
 workstation on an isolated robot LAN.
 
+Hosts advertising `neutral_release: true` accept an exact action patch of
+`{"x.vel": 0, "y.vel": 0, "theta.vel": 0}` as a nonterminal release. It stops
+base/lift and holds arms, clears active command deadlines, and retains source
+ownership with actions enabled. No other action fields may be included.
+Validate the usual protocol, authorization and expiry first; a release arriving
+after an active deadline cannot revive the session. Explicit `stop_motion: true`
+still disarms. Older hosts must use their existing stop behavior.
+
 The default watchdog is 500 ms. An arm-only command cannot refresh a previous
 base/lift lease. Invalid messages and WebSocket heartbeats do not refresh motion.
 Explicit stop, timeout, rejected hardware action or owning cloud connection loss

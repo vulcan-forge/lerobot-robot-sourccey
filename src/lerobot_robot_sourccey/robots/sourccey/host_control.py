@@ -236,6 +236,16 @@ class CommandSession:
             return False
         if action.get("stop_motion"):
             self.end("Explicit stop received")
+        # A complete, zero-only base patch is an intentional neutral release.
+        # Stop lift/arms too, but retain source ownership and action acceptance.
+        # Partial zeros or mixed joint targets must not cancel active deadlines.
+        if set(action) == set(self._base_targets) and not any(action.values()):
+            self.robot.stop_motion()
+            self._base_targets = dict.fromkeys(self._base_targets, 0.0)
+            self.command_deadline = self.motion_deadline = self.lift_deadline = None
+            self.owner = source
+            self.last_command = self.clock()
+            return True
         if not self.robot.send_action(action):
             self.end("Robot rejected command")
         self.robot.update()
