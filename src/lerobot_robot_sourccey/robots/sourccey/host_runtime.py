@@ -337,6 +337,7 @@ def status_sample(robot, telemetry):
         "pid": os.getpid(),
         "at": time.monotonic(),
         "control": telemetry.get("control", {}),
+        "motors": robot.servo_connections(),
         "capabilities": robot.control_capabilities(),
         "cameras": {
             k: v.get("healthy", False) for k, v in robot._camera_health.items()

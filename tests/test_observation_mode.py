@@ -13,6 +13,12 @@ from lerobot_robot_sourccey.robots.sourccey.host_control import RelayMailbox
 
 
 @pytest.fixture(autouse=True)
+def simulated_servo_probe(monkeypatch):
+    # Hardware is simulated here; real probe ownership is tested separately.
+    monkeypatch.setattr(observations, "ServoProbe", lambda config: Mock())
+
+
+@pytest.fixture(autouse=True)
 def simulated_wait(monkeypatch):
     # These scenarios advance a deterministic frame clock. Real fd wakeups are
     # exercised separately in test_host_wake.py, without replacing the waiter.

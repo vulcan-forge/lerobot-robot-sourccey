@@ -326,6 +326,12 @@ class Sourccey(Robot):
     # Data Management
     ###################################################################
 
+    def servo_connections(self):
+        from .servo_health import observation_connections
+        if time.monotonic() - getattr(self, "_servo_sample_at", float("-inf")) >= 2:
+            return observation_connections({})
+        return observation_connections(self._servo_observation)
+
     def get_observation(self) -> dict[str, Any]:
         try:
             start = time.perf_counter()
@@ -373,8 +379,12 @@ class Sourccey(Robot):
             dt_ms = (time.perf_counter() - start) * 1e3
             logger.debug(f"{self} get_observation took: {dt_ms:.1f}ms")
 
+            self._servo_observation = {key: value for key, value in obs_dict.items() if key.endswith(".pos")}
+            self._servo_sample_at = time.monotonic()
             return obs_dict
         except Exception as e:
+            self._servo_observation = {}
+            self._servo_sample_at = time.monotonic()
             print(f"Error getting observation: {e}")
             return {}
 

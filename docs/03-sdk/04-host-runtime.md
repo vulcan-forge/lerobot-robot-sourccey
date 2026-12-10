@@ -52,7 +52,8 @@ errors disarm the motor controller while cameras and sensors continue. A motion
 watchdog only stops movement; new input is still accepted.
 
 The kiosk uses `--mode observe` with a local supervisor channel. It initializes
-cameras and sensors without constructing motor devices. Explicit local enable
+cameras and sensors without constructing a motor controller; read-only servo
+discovery runs while actions are disabled. Explicit local enable
 creates a motor controller without competing camera ownership. Stop/disarm or
 missing motor readings closes that controller while viewing continues.
 
@@ -167,3 +168,18 @@ exercise arrival, release, cloud disconnect, all source deadlines and non-owner
 input, with periodic observations deliberately slowed to prove independent
 command handling. Regression tests compare irregular input timing directly with
 the unchanged desktop mapper and keep stalled-codec coverage.
+
+## Read-only servo health
+
+Observation mode owns a bounded background worker that reads each configured
+servo's model register without a follower/controller, calibration, torque or
+configuration writes. IDs 1–6 and 7–12 use the configured left/right ports. A
+missing servo or USB adapter does not prevent viewing cameras/sensors.
+
+Before action enable, the worker must close both buses and finish. Failure to
+release a port rejects enable. No discovery runs concurrently with the action
+controller. During actions the status uses existing per-joint observations;
+disarming restores discovery only after controller cleanup. The host status
+sample includes `motors`, keyed by `left_shoulder_pan` etc., with `connected`
+(true/false/null) and `age_s`. Probe results expire after 10 seconds; controller
+observations after 2 seconds. UI reconnects never enable actions.
