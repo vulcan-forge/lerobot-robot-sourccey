@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sourccey:audio-event-v4",
+  "title": "Sourccey audio events \u2014 continuous capture and independent settings",
+  "description": "Schema 4 adds persistent listening, bounded cursor-based PCM transfer, independent direction switches and actual speaker volume. Versions 2 and 3 remain supported.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "request_id",
+    "session_id",
+    "robot_id",
+    "profile_id",
+    "ttl_ms",
+    "command"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 4
+    },
+    "kind": {
+      "const": "audio_event"
+    },
+    "request_id": {
+      "$ref": "#/$defs/id"
+    },
+    "session_id": {
+      "$ref": "#/$defs/id"
+    },
+    "robot_id": {
+      "$ref": "#/$defs/id"
+    },
+    "profile_id": {
+      "$ref": "#/$defs/id"
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000,
+      "description": "Latest start deadline from the receiver's FIRST receipt, never reset by a retry. Receipt timestamps are owned by the receiver."
+    },
+    "command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id",
+            "text",
+            "max_duration_ms"
+          ],
+          "properties": {
+            "operation": {
+              "const": "speak_text"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "allOf": [
+                {
+                  "pattern": "\\S"
+                },
+                {
+                  "pattern": "^[^\u0000-\b\u000b-\u001f\u007f-\u009f]*$"
+                }
+              ],
+              "description": "Literal plain text, not a command, markup or SSML. Backend and voice belong to trusted device configuration."
+            },
+            "max_duration_ms": {
+              "$ref": "#/$defs/duration"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id",
+            "artifact_id",
+            "max_duration_ms"
+          ],
+          "properties": {
+            "operation": {
+              "const": "play_audio"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            },
+            "artifact_id": {
+              "$ref": "#/$defs/id"
+            },
+            "max_duration_ms": {
+              "$ref": "#/$defs/duration"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id"
+          ],
+          "properties": {
+            "operation": {
+              "const": "stop_playback"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id",
+            "duration_ms",
+            "max_duration_ms"
+          ],
+          "properties": {
+            "operation": {
+              "const": "record_microphone"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            },
+            "duration_ms": {
+              "$ref": "#/$defs/duration"
+            },
+            "max_duration_ms": {
+              "$ref": "#/$defs/duration"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id"
+          ],
+          "properties": {
+            "operation": {
+              "const": "stop_recording"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "playback",
+            "microphone"
+          ],
+          "properties": {
+            "operation": {
+              "const": "set_audio_enabled"
+            },
+            "playback": {
+              "type": "boolean"
+            },
+            "microphone": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation"
+          ],
+          "properties": {
+            "operation": {
+              "const": "audio_status"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "artifact_id",
+            "offset"
+          ],
+          "properties": {
+            "operation": {
+              "const": "get_audio"
+            },
+            "artifact_id": {
+              "$ref": "#/$defs/id"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2000000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "direction",
+            "enabled"
+          ],
+          "properties": {
+            "operation": {
+              "const": "set_audio_direction"
+            },
+            "direction": {
+              "enum": [
+                "microphone",
+                "playback"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id",
+            "volume_percent"
+          ],
+          "properties": {
+            "operation": {
+              "const": "set_speaker_volume"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            },
+            "volume_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "device_id"
+          ],
+          "properties": {
+            "operation": {
+              "const": "start_listening"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "stream_id"
+          ],
+          "properties": {
+            "operation": {
+              "const": "stop_listening"
+            },
+            "stream_id": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "stream_id",
+            "after_sequence"
+          ],
+          "properties": {
+            "operation": {
+              "const": "get_listening_chunk"
+            },
+            "stream_id": {
+              "$ref": "#/$defs/id"
+            },
+            "after_sequence": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "duration": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000,
+      "description": "Wall-time budget after start for synthesis and playback; the trusted device profile may impose a lower cap. Exceeding it must not be reported as completed."
+    }
+  }
+}

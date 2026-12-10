@@ -11,6 +11,8 @@ import zmq
 from .runtime import AudioEventReceiver, AudioPolicy
 from .executor import LocalAudioConfig, LocalAudioExecutor
 from .telemetry import TelemetryRequests
+from .devices import AudioDevices
+from .listening import ListeningCapture
 
 
 @dataclass
@@ -108,6 +110,7 @@ class EventChannel:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self.error = None
+        self.audio_state = {}
         self.thread = threading.Thread(target=self._run, name="sourccey-events", daemon=True)
 
     def start(self):
@@ -147,7 +150,10 @@ class EventChannel:
                         or not policy.artifact_ids <= self.local_audio.playback_files.keys()):
                     raise ValueError("Audio policy references unconfigured device/artifact mappings")
                 executor = LocalAudioExecutor(self.local_audio, options["policy"].session_id)
-                options.update(executor=executor, artifacts=executor.artifacts,
+                devices = AudioDevices(self.local_audio)
+                executor.devices = devices
+                options.update(listening=ListeningCapture(self.local_audio), devices=devices,
+                               executor=executor, artifacts=executor.artifacts,
                                playback_allowed=self.local_audio.playback_allowed,
                                microphone_allowed=self.local_audio.microphone_allowed,
                                playback_enabled=False, microphone_enabled=False)
@@ -175,6 +181,7 @@ class EventChannel:
                     if result is not last_emitted:
                         send(route, result)
                 receiver.tick()
+                self.audio_state = receiver.state()
         except Exception as exc:
             self.error = exc
             logging.exception("Event channel stopped")

@@ -20,12 +20,29 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
     folder = Path(folder)
     task = json.loads((folder / "task.json").read_text(encoding="utf-8"))
     command = task["command"]
-    deadline = clock() + command["max_duration_ms"] / 1000
+    deadline = clock() + command.get("max_duration_ms", 60000) / 1000
     output = folder / "audio.wav"
     with open(task["lock_path"], "a+b") as lock, selectors.DefaultSelector() as selector:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if parent is not None:
             selector.register(parent, selectors.EVENT_READ)
+
+        if command["operation"] == "start_listening":
+            process = popen([task["arecord"], "-q", "--fatal-errors", "-D", task["device"], "-t", "raw",
+                             "-f", "S16_LE", "-r", "16000", "-c", "1"],
+                            stdin=subprocess.DEVNULL, stdout=sys.stdout.buffer,
+                            stderr=subprocess.DEVNULL)
+            try:
+                while process.poll() is None:
+                    if parent is not None and selector.select(0.02):
+                        raise RuntimeError("Audio controller disconnected")
+                    if parent is None:
+                        time.sleep(0.02)
+                raise RuntimeError("Capture device stopped")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=1)
 
         def run(args):
             if clock() >= deadline or (parent is not None and selector.select(0)):

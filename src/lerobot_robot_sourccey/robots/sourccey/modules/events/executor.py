@@ -28,6 +28,10 @@ class LocalAudioConfig:
     aplay_binary: str = "aplay"
     arecord_binary: str = "arecord"
     recording_root: str = ""
+    volume_device_id: str = "speaker"
+    mixer_card: str = ""
+    mixer_control: str = ""
+    amixer_binary: str = "amixer"
 
     def __post_init__(self):
         if type(self.playback_allowed) is not bool or type(self.microphone_allowed) is not bool:
@@ -39,7 +43,10 @@ class LocalAudioConfig:
             raise ValueError("Invalid TTS voice")
         if type(self.tts_words_per_minute) is not int or not 80 <= self.tts_words_per_minute <= 300:
             raise ValueError("TTS rate must be 80–300 words per minute")
-        for binary in (self.espeak_binary, self.aplay_binary, self.arecord_binary):
+        if any(not isinstance(value, str) or len(value) > 128 or value.startswith("-")
+               for value in (self.mixer_card, self.mixer_control, self.volume_device_id)):
+            raise ValueError("Invalid trusted playback mixer configuration")
+        for binary in (self.espeak_binary, self.aplay_binary, self.arecord_binary, self.amixer_binary):
             if not isinstance(binary, str) or not binary or len(binary) > 4096:
                 raise ValueError("Invalid audio executable")
 
@@ -61,6 +68,7 @@ class LocalAudioExecutor:
             if any(not isinstance(v, str) or not v or len(v) > 128 for v in devices.values()):
                 raise ValueError("Invalid trusted ALSA device")
         self.config = config
+        self.devices = None
         self.artifacts = AudioArtifacts(config.recording_root, session_id)
         self.lock_path = self.artifacts.root / ".audio.lock"
         self.work_root = self.artifacts.root / ".work"
@@ -98,7 +106,8 @@ class LocalAudioExecutor:
         if capture:
             self.artifacts.check_capacity()
         devices = self.config.microphone_devices if capture else self.config.speaker_devices
-        device = devices[command["device_id"]]
+        device = (self.devices.device("capture" if capture else "playback", command["device_id"])
+                  if self.devices is not None else devices[command["device_id"]])
         self.directory = tempfile.TemporaryDirectory(prefix="task-", dir=self.work_root)
         folder = Path(self.directory.name)
         task = dict(command=command, device=device, voice=self.config.tts_voice,

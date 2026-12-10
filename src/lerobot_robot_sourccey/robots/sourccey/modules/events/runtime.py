@@ -51,8 +51,8 @@ class AudioPolicy:
         required = {"schema_version", "kind", "request_id", "session_id", "robot_id", "profile_id", "ttl_ms", "command"}
         if not isinstance(event, dict) or set(event) != required:
             raise ValueError("Invalid audio event envelope")
-        if type(event["schema_version"]) is not int or event["schema_version"] not in (2, 3) or event["kind"] != "audio_event":
-            raise ValueError("Expected audio_event schema version 2 or 3")
+        if type(event["schema_version"]) is not int or event["schema_version"] not in (2, 3, 4) or event["kind"] != "audio_event":
+            raise ValueError("Expected audio_event schema version 2, 3 or 4")
         if not all(_identifier(event[k]) for k in ("request_id", "session_id", "robot_id", "profile_id")):
             raise ValueError("Invalid identifier")
         if (event["session_id"], event["robot_id"], event["profile_id"]) != (self.session_id, self.robot_id, self.profile_id):
@@ -68,7 +68,7 @@ class AudioPolicy:
             "play_audio": {"operation", "device_id", "artifact_id", "max_duration_ms"},
             "stop_playback": {"operation", "device_id"},
         }
-        if event["schema_version"] == 3:
+        if event["schema_version"] >= 3:
             fields.update({
                 "record_microphone": {"operation", "device_id", "duration_ms", "max_duration_ms"},
                 "stop_recording": {"operation", "device_id"},
@@ -76,8 +76,34 @@ class AudioPolicy:
                 "audio_status": {"operation"},
                 "get_audio": {"operation", "artifact_id", "offset"},
             })
+        if event["schema_version"] == 4:
+            fields.update({
+                "set_audio_direction": {"operation", "direction", "enabled"},
+                "set_speaker_volume": {"operation", "device_id", "volume_percent"},
+                "start_listening": {"operation", "device_id"},
+                "stop_listening": {"operation", "stream_id"},
+                "get_listening_chunk": {"operation", "stream_id", "after_sequence"},
+            })
         if not isinstance(operation, str) or operation not in fields or set(command) != fields[operation]:
             raise ValueError("Invalid operation or command fields")
+        if operation == "set_audio_direction":
+            if command["direction"] not in ("microphone", "playback") or type(command["enabled"]) is not bool:
+                raise ValueError("Invalid audio direction or enable preference")
+            return
+        if operation == "set_speaker_volume":
+            if not _identifier(command["device_id"]) or command["device_id"] not in self.speakers or type(command["volume_percent"]) is not int or not 0 <= command["volume_percent"] <= 100:
+                raise ValueError("Invalid speaker or volume")
+            return
+        if operation == "start_listening":
+            if not _identifier(command["device_id"]) or command["device_id"] not in self.microphones:
+                raise ValueError("Microphone is not authorized")
+            return
+        if operation in ("stop_listening", "get_listening_chunk"):
+            if not _identifier(command["stream_id"]):
+                raise ValueError("Invalid listening stream ID")
+            if operation == "get_listening_chunk" and (type(command["after_sequence"]) is not int or not -1 <= command["after_sequence"] < 2**53):
+                raise ValueError("Invalid listening cursor")
+            return
         if operation == "set_audio_enabled":
             if type(command["playback"]) is not bool or type(command["microphone"]) is not bool:
                 raise ValueError("Enable switches must be booleans")
@@ -134,7 +160,7 @@ class AudioEventReceiver:
 
     def __init__(self, policy, *, executor=None, ledger_path=":memory:", queue_size=4,
                  clock=None, emit=None, playback_allowed=True, microphone_allowed=False,
-                 playback_enabled=True, microphone_enabled=False, artifacts=None):
+                 playback_enabled=True, microphone_enabled=False, artifacts=None, listening=None, devices=None):
         if type(queue_size) is not int or queue_size < 1:
             raise ValueError("queue_size must be positive")
         self.policy = policy
@@ -150,6 +176,11 @@ class AudioEventReceiver:
         self.playback_enabled = playback_enabled and playback_allowed
         self.microphone_enabled = microphone_enabled and microphone_allowed
         self.artifacts = artifacts
+        self.listening = listening
+        self.devices = devices
+        self.volume_requests = {}
+        self.last_transfer = None
+        self.last_error = None
         if ledger_path != ":memory:":
             ledger_file = Path(ledger_path)
             if ledger_file.is_symlink():
@@ -162,6 +193,10 @@ class AudioEventReceiver:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS audio_requests (session TEXT, request TEXT, payload TEXT, result TEXT, route BLOB, PRIMARY KEY(session, request))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS audio_preferences (direction TEXT PRIMARY KEY, enabled INTEGER)")
+        for direction, enabled in self.db.execute("SELECT direction, enabled FROM audio_preferences"):
+            if direction in ("playback", "microphone"):
+                setattr(self, direction + "_enabled", bool(enabled) and getattr(self, direction + "_allowed"))
         for session, request, result in self.db.execute("SELECT session, request, result FROM audio_requests").fetchall():
             status = json.loads(result)["status"]
             if status in {"queued", "playing", "recording"}:
@@ -182,6 +217,8 @@ class AudioEventReceiver:
 
     def _record(self, session, request, status, detail, *, notify=True, **extra):
         result = self._result(session, request, status, detail)
+        if status in ("failed", "unknown"):
+            self.last_error = detail
         result.update(extra)
         with self.db:
             self.db.execute("UPDATE audio_requests SET result=? WHERE session=? AND request=?",
@@ -203,6 +240,28 @@ class AudioEventReceiver:
             return self._result("", "", "rejected", "Invalid request identity or inactive session")
         payload = json.dumps(event, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         event = json.loads(payload)  # Own the immutable retry payload, not caller dictionaries.
+        # Live PCM is served from bounded RAM, never written to the durable ledger.
+        command = event.get("command", {})
+        if isinstance(command, dict) and event.get("schema_version") == 4 and command.get("operation") == "audio_status":
+            try:
+                self.policy.validate(event)
+            except ValueError as exc:
+                return self._result(session, request, "rejected", str(exc))
+            result = self._result(session, request, "completed", "Audio state")
+            result["audio_state"] = self.state()
+            return result
+        if isinstance(command, dict) and command.get("operation") == "get_listening_chunk":
+            try:
+                self.policy.validate(event)
+                if not self.microphone_enabled or self.listening is None:
+                    raise ValueError("Microphone transfer disabled")
+                result = self._result(session, request, "completed", "Live PCM chunk")
+                result["chunk"] = self.listening.chunk(command["stream_id"], command["after_sequence"])
+                if "data" in result["chunk"]:
+                    self.last_transfer = self.clock()
+                return result
+            except ValueError as exc:
+                return self._result(session, request, "rejected", str(exc))
         row = self.db.execute("SELECT payload, result, route FROM audio_requests WHERE session=? AND request=?", (session, request)).fetchone()
         if row:
             if row[0] != payload:
@@ -228,6 +287,41 @@ class AudioEventReceiver:
         operation = command["operation"]
         if operation == "audio_status":
             return self._record(session, request, "completed", "Audio state", notify=False, audio_state=self.state())
+        if operation == "set_audio_direction":
+            direction = command["direction"]
+            if command["enabled"] and not getattr(self, direction + "_allowed"):
+                return self._record(session, request, "rejected", "Audio direction is not permitted by host configuration", notify=False)
+            setattr(self, direction + "_enabled", command["enabled"])
+            if not command["enabled"]:
+                self._stop(category=direction)
+            self._save_preferences()
+            return self._record(session, request, "unknown" if self.fenced else "completed", "Audio preference updated", audio_state=self.state())
+        if operation == "set_speaker_volume":
+            try:
+                if self.devices is None or self.volume_requests:
+                    raise ValueError("Speaker mixer unavailable or busy")
+                self.devices.volume(request, command["device_id"], command["volume_percent"])
+            except ValueError as exc:
+                return self._record(session, request, "rejected", str(exc), notify=False)
+            self.volume_requests[request] = session
+            return self._record(session, request, "queued", "Changing speaker output volume")
+        if operation == "start_listening":
+            try:
+                if not self.microphone_enabled or self.listening is None or self.fenced:
+                    raise ValueError("Continuous listening unavailable or disabled")
+                if self.active or self.pending:
+                    raise ValueError("Audio is busy; stop playback or recording first")
+                device = self.devices.device("capture", command["device_id"]) if self.devices else self.listening.config.microphone_devices[command["device_id"]]
+                stream = self.listening.start(command["device_id"], device)
+                self.last_error = None
+            except (ValueError, OSError) as exc:
+                return self._record(session, request, "rejected", str(exc), notify=False)
+            return self._record(session, request, "completed", "Listening started", listening=stream)
+        if operation == "stop_listening":
+            if self.listening is None or command["stream_id"] != self.listening.stream_id:
+                return self._record(session, request, "rejected", "Listening stream changed or is unavailable", notify=False)
+            self.fenced |= not self.listening.stop()
+            return self._record(session, request, "unknown" if self.fenced else "completed", "Listening stopped", audio_state=self.state())
         if operation == "set_audio_enabled":
             if (command["playback"] and not self.playback_allowed) or (command["microphone"] and not self.microphone_allowed):
                 return self._record(session, request, "rejected", "Audio direction is not permitted by host configuration", notify=False)
@@ -236,6 +330,7 @@ class AudioEventReceiver:
                 self._stop(category="playback")
             if not self.microphone_enabled:
                 self._stop(category="microphone")
+            self._save_preferences()
             return self._record(session, request, "unknown" if self.fenced else "completed", "Audio switches updated", audio_state=self.state())
         if operation == "get_audio":
             if not self.microphone_enabled or self.artifacts is None:
@@ -244,8 +339,11 @@ class AudioEventReceiver:
                 chunk = self.artifacts.chunk(command["artifact_id"], command["offset"])
             except (ValueError, OSError):
                 return self._record(session, request, "rejected", "Recording unavailable or invalid offset", notify=False)
+            self.last_transfer = self.clock()
             return self._record(session, request, "completed", "Recording chunk", notify=False, chunk=chunk)
         if operation not in {"stop_playback", "stop_recording"}:
+            if self.listening is not None and self.listening.process is not None:
+                return self._record(session, request, "rejected", "Stop listening before playback or short recording (half duplex)", notify=False)
             enabled = self.microphone_enabled if operation == "record_microphone" else self.playback_enabled
             if not enabled:
                 return self._record(session, request, "rejected", "Audio direction is disabled", notify=False)
@@ -262,10 +360,25 @@ class AudioEventReceiver:
         self.pending.append(item)
         return result
 
+    def _save_preferences(self):
+        with self.db:
+            for direction in ("playback", "microphone"):
+                self.db.execute("INSERT OR REPLACE INTO audio_preferences VALUES (?, ?)",
+                                (direction, int(getattr(self, direction + "_enabled"))))
+
     def state(self):
+        active_operation = self.active[2]["command"]["operation"] if self.active else None
+        listening = self.listening.status() if self.listening else None
         return dict(playback_allowed=self.playback_allowed, microphone_allowed=self.microphone_allowed,
                     playback_enabled=self.playback_enabled, microphone_enabled=self.microphone_enabled,
-                    executor_available=self.executor is not None, execution_fenced=self.fenced)
+                    executor_available=self.executor is not None, execution_fenced=self.fenced,
+                    capturing=active_operation == "record_microphone" or bool(listening and listening["capturing"]),
+                    playing=active_operation in ("speak_text", "play_audio"), last_error=self.last_error,
+                    transferring=self.microphone_enabled and self.last_transfer is not None and self.clock() - self.last_transfer < 250, listening=listening,
+                    capabilities=dict(schema_versions=[2, 3, 4], continuous_listening=self.listening is not None,
+                                      independent_switches=True, chunk_bytes=3200, buffer_chunks=64,
+                                      echo_policy="half_duplex_reject_playback"),
+                    **(self.devices.state() if self.devices is not None else {}))
 
     def _cancel_active(self, status, detail):
         session, request, _, _ = self.active
@@ -278,6 +391,8 @@ class AudioEventReceiver:
         self._record(session, request, status if stopped else "unknown", detail)
 
     def _stop(self, device=None, category=None):
+        if self.listening is not None and category in (None, "microphone") and (device is None or device == self.listening.device_id):
+            self.fenced |= not self.listening.stop(discard=not self.microphone_enabled)
         def matches(item):
             command = item[2]["command"]
             direction = "microphone" if command["operation"] == "record_microphone" else "playback"
@@ -296,6 +411,12 @@ class AudioEventReceiver:
         self.pending = remaining
 
     def tick(self):
+        for request, session in list(self.volume_requests.items()):
+            result = self.devices.result(request)
+            if result is not None:
+                del self.volume_requests[request]
+                self._record(session, request, "completed" if result == "completed" else "failed",
+                             "Speaker volume read back" if result == "completed" else result, audio_state=self.state())
         now = self.clock()
         if self.active:
             session, request, event, started = self.active
@@ -340,6 +461,7 @@ class AudioEventReceiver:
             except Exception:
                 self._cancel_active("failed", "Executor start failed")
             else:
+                self.last_error = None
                 recording = event["command"]["operation"] == "record_microphone"
                 self._record(session, request, "recording" if recording else "playing",
                              "Recording started" if recording else "Processing started (includes synthesis)")
@@ -348,4 +470,6 @@ class AudioEventReceiver:
         try:
             self._stop()
         finally:
+            if self.devices is not None:
+                self.devices.close()
             self.db.close()

@@ -286,6 +286,9 @@ def remote(
                     and config.events.local_audio.microphone_allowed
                 ),
             }
+            telemetry["events"]["audio_state"] = (
+                getattr(host.event_channel, "audio_state", {}) if host.event_channel else {}
+            )
             telemetry["observations"] = pipeline.health()
             obs["telemetry"] = telemetry
             if start - last_sample > 0.3:
@@ -338,6 +341,7 @@ def status_sample(robot, telemetry):
         "at": time.monotonic(),
         "control": telemetry.get("control", {}),
         "motors": robot.servo_connections(),
+        "events": telemetry.get("events", {}),
         "capabilities": robot.control_capabilities(),
         "cameras": {
             k: v.get("healthy", False) for k, v in robot._camera_health.items()

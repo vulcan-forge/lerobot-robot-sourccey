@@ -115,6 +115,9 @@ def main(argv=None):
                 speaker_devices=profile.get("speaker_devices", {}),
                 microphone_devices=profile.get("microphone_devices", {}),
                 recording_root=str(recording),
+                volume_device_id=profile.get("volume_device_id", "speaker"),
+                mixer_card=profile.get("mixer_card", ""),
+                mixer_control=profile.get("mixer_control", ""),
             )
             host_config.events = EventChannelConfig(
                 enabled=True,

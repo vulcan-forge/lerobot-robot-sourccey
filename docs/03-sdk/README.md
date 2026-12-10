@@ -15,3 +15,6 @@ After using the SDK, continue to [AI and datasets](../04-ai/README.md).
 
 Return to the [documentation index](../README.md).
 
+
+- [Audio events and continuous listening](audio-listening.md) — schema 4, settings,
+  bounded PCM delivery and commissioning.
