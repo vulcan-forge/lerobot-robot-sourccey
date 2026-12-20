@@ -278,3 +278,28 @@ def test_limit_failure_releases_torque_and_does_not_save_ranges():
     assert arm.bus.disable_torque.call_count == 2
     arm.bus.write_calibration.assert_not_called()
     arm._save_calibration.assert_not_called()
+
+
+def test_cancel_during_homing_blocks_motion_and_save():
+    arm = simulated_arm(False)
+    arm.calibrator.checkpoint = Mock(side_effect=[None, InterruptedError("stop")])
+    with pytest.raises(InterruptedError):
+        SourcceyFollower.auto_calibrate(arm, full_reset=True)
+    arm.calibrator._detect_mechanical_limits.assert_not_called()
+    arm.bus.write_calibration.assert_not_called()
+    arm._save_calibration.assert_not_called()
+
+
+def test_cancel_during_return_prevents_another_goal():
+    arm = simulated_arm(False)
+    arm.bus.read = Mock(return_value=1000)
+    arm.calibrator.checkpoint = Mock(side_effect=InterruptedError("stop"))
+    assert not arm.calibrator._move_calibration_slow("gripper", 1010)
+    assert arm.bus.calls == []
+
+
+def test_current_read_failure_is_not_a_mechanical_limit():
+    arm = simulated_arm(False)
+    arm.bus.read = Mock(side_effect=OSError("bus"))
+    with pytest.raises(RuntimeError, match="verify gripper current"):
+        arm.calibrator._read_calibration_current("gripper", max_retries=0)

@@ -15,6 +15,7 @@
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict
@@ -28,6 +29,7 @@ from lerobot_robot_sourccey.robots.sourccey_follower.shoulder_calibration_frame 
 )
 
 logger = logging.getLogger(__name__)
+_save_lock = threading.Lock()
 
 
 class SourcceyFollowerCalibrator:
@@ -38,6 +40,7 @@ class SourcceyFollowerCalibrator:
 
     def __init__(self, robot):
         self.robot = robot
+        self.checkpoint = lambda stage: None
         self.protect_shoulder_encoder_seam = self.robot.config.orientation == "right" and getattr(
             self.robot.config, "protect_right_shoulder_encoder_seam", True
         )
@@ -139,6 +142,7 @@ class SourcceyFollowerCalibrator:
             self.robot.bus.disable_torque()
 
         # Step 4: Create calibration dictionary
+        self.checkpoint("Saving ranges")
         self.robot.calibration = self._finalize_calibration(
             self._create_calibration_dict(
                 homing_offsets,
@@ -209,7 +213,9 @@ class SourcceyFollowerCalibrator:
         # Failure to release torque must abort before any calibration write.
         self.robot.bus.disable_torque()
         # Set all motors to half turn homings except shoulder_lift
+        self.checkpoint("Homing")
         homing_offsets = self.robot.bus.set_half_turn_homings()
+        self.checkpoint("Homing")
         shoulder_lift_homing_offset = set_position_homings(
             self.robot.bus, {"shoulder_lift": 296 if reverse else 3800}
         )
@@ -369,6 +375,7 @@ class SourcceyFollowerCalibrator:
         logger.info("Starting mechanical limit detection...")
 
         # The caller disables torque before homing and again on every exit.
+        self.checkpoint("Finding limits")
         self.robot.bus.enable_torque()
 
         # Get current positions as starting points
@@ -434,6 +441,7 @@ class SourcceyFollowerCalibrator:
         }
         for motor_name in self.robot.bus.motors:
             logger.info(f"Detecting limits for motor: {motor_name}")
+            stage = motor_name.replace("_", " ")
 
             # Get motor-specific configuration or use default
             config = motor_configs.get(motor_name, default_config)
@@ -467,6 +475,7 @@ class SourcceyFollowerCalibrator:
                     else:
                         target_pos = current_pos - config["search_step"]
 
+                    self.checkpoint(stage)
                     self.robot.bus.write("Goal_Position", motor_name, target_pos, normalize=False)
 
                     # Wait for movement to settle
@@ -494,7 +503,8 @@ class SourcceyFollowerCalibrator:
                         min_pos = actual_pos
 
                 # Reset to middle position after each direction test
-                self._move_calibration_slow(motor_name, reset_pos, duration=3.0)
+                if not self._move_calibration_slow(motor_name, reset_pos, duration=3.0):
+                    raise RuntimeError(f"Could not return {motor_name} to its starting position")
                 time.sleep(settle_time * 5)
 
             # Store detected range
@@ -505,7 +515,8 @@ class SourcceyFollowerCalibrator:
 
         # Reset all motors to their start positions (Just the shoulder lift is out of position)
         reset_motor = "shoulder_lift"
-        self._move_calibration_slow(reset_motor, start_positions[reset_motor], duration=3.0)
+        if not self._move_calibration_slow(reset_motor, start_positions[reset_motor], duration=3.0):
+            raise RuntimeError("Could not return shoulder lift to its starting position")
 
         logger.info("Mechanical limit detection completed")
         return detected_ranges
@@ -522,6 +533,7 @@ class SourcceyFollowerCalibrator:
             Current reading in mA, and a boolean indicating if the limit was reached
         """
         for attempt in range(max_retries + 1):
+            self.checkpoint(motor_name.replace("_", " "))
             try:
                 current = self.robot.bus.read("Present_Current", motor_name, normalize=False)
                 return current, False
@@ -532,17 +544,14 @@ class SourcceyFollowerCalibrator:
                     return 1001, True
 
                 if attempt == max_retries:
-                    # Final attempt failed, log error and return default value
-                    logger.error(f"Error reading calibration current for {motor_name} after {max_retries + 1} attempts: {e}")
-                    return 1001, False
+                    raise RuntimeError(f"Cannot verify {motor_name} current") from e
                 else:
                     # Calculate exponential backoff delay
                     delay = base_delay * (2 ** attempt)
                     logger.warning(f"Attempt {attempt + 1} failed for {motor_name}: {e}. Retrying in {delay:.3f}s...")
                     time.sleep(delay)
 
-        # This should never be reached, but just in case
-        return 1001, False
+        raise RuntimeError(f"Cannot verify {motor_name} current")
 
     def _move_calibration_slow(self, motor_name: str, target_position: float, duration: float = 3.0,
                              steps_per_second: float = 10.0, max_retries: int = 3) -> bool:
@@ -583,6 +592,7 @@ class SourcceyFollowerCalibrator:
                 interpolated_position_int = int(round(interpolated_position))
 
                 # Write position with retry logic
+                self.checkpoint(motor_name.replace("_", " "))
                 self.robot.bus.write("Goal_Position", motor_name, interpolated_position_int, normalize=False)
 
                 # Wait for next step (except on final step)
@@ -598,4 +608,6 @@ class SourcceyFollowerCalibrator:
 
     def _save_calibration(self) -> None:
         """Save calibration to file."""
-        self.robot._save_calibration()
+        # LeRobot temporarily changes the process-wide draccus config format.
+        with _save_lock:
+            self.robot._save_calibration()
