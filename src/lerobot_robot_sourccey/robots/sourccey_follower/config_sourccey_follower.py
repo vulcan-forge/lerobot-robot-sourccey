@@ -49,6 +49,8 @@ class SourcceyFollowerConfig(RobotConfig):
     motor_models: dict[str, str] = field(default_factory=sourccey_motor_models)
 
     disable_torque_on_disconnect: bool = True
+    # Keep the right shoulder encoder wrap outside its calibrated range.
+    protect_right_shoulder_encoder_seam: bool = True
 
     # `max_relative_target` limits the magnitude of the relative positional target vector for safety purposes.
     # Set this to a positive scalar to have the same value for all motors, or a list that is the same length as

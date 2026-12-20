@@ -38,6 +38,9 @@ class PublicMotorsBus:
         self.calls.append(("write", register, motor, value, normalize))
         self.offsets[motor] = value
 
+    def disable_torque(self):
+        self.calls.append(("disable_torque",))
+
     def set_half_turn_homings(self):
         self.calls.append(("half_turn",))
         return {name: 100 + i for i, name in enumerate(self.motors)}
@@ -171,11 +174,14 @@ def test_follower_keeps_half_turn_homing_and_custom_shoulder_target(reverse, exp
             for i, name in enumerate(JOINTS)
         }
     )
-    calibrator = SourcceyFollowerCalibrator(SimpleNamespace(bus=bus))
+    calibrator = SourcceyFollowerCalibrator(
+        SimpleNamespace(bus=bus, config=SimpleNamespace(orientation="left"))
+    )
 
     offsets = calibrator._initialize_calibration(reverse)
 
     assert bus.calls == [
+        ("disable_torque",),
         ("half_turn",),
         ("reset", ["shoulder_lift"]),
         ("read", "Present_Position", ["shoulder_lift"], False),
@@ -229,19 +235,27 @@ def test_follower_calibration_paths_without_fork_methods(reverse, full_reset):
     SourcceyFollower.auto_calibrate(arm, reverse=reverse, full_reset=full_reset)
     assert set(arm.calibration) == set(JOINTS)
     shoulder = arm.calibration["shoulder_lift"]
-    assert shoulder.homing_offset == (-296 if reverse else 296)
     assert shoulder.id == (8 if reverse else 2)
     arm.bus.write_calibration.assert_called_once_with(arm.calibration)
     arm._save_calibration.assert_called_once_with()
     if full_reset:
         arm.calibrator._detect_mechanical_limits.assert_called_once_with(reverse)
-        assert (shoulder.range_min, shoulder.range_max) == (150, 3900)
+        low, high = 150, 3900
     else:
         arm.calibrator._detect_mechanical_limits.assert_not_called()
         expected = arm.calibrator._create_default_calibration(reverse)["shoulder_lift"]
-        assert (shoulder.range_min, shoulder.range_max) == (
-            expected["range_min"],
-            expected["range_max"],
+        low, high = expected["range_min"], expected["range_max"]
+    if reverse:
+        assert 0 < shoulder.range_min < shoulder.range_max < 4095
+        assert shoulder.range_max - shoulder.range_min == high - low
+        assert (shoulder.range_min + shoulder.homing_offset) % 4096 == (
+            low - 296
+        ) % 4096
+    else:
+        assert (shoulder.homing_offset, shoulder.range_min, shoulder.range_max) == (
+            296,
+            low,
+            high,
         )
 
 
