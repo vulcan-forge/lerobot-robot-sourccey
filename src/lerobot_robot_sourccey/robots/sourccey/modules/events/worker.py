@@ -11,6 +11,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 if __package__:
@@ -97,7 +98,7 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
         if operation == "record_microphone" and command.get("level_only"):
             # Anonymous RAM file. No saved WAV, stream or retrievable audio artifact.
             frames = command["duration_ms"] * 16
-            with os.fdopen(os.memfd_create("mic-test"), "w+b") as pcm:
+            with tempfile.TemporaryFile(dir="/dev/shm") as pcm:
                 run([task["arecord"], "-q", "-D", task["device"], "-t", "raw", "-f", "S16_LE",
                      "-r", "16000", "-c", "1", "-s", str(frames)], stdout=pcm)
                 pcm.seek(0)
