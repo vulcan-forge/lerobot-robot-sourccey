@@ -89,6 +89,11 @@ class AudioPolicy:
             if command["level_only"] is not True or not _budget(command.get("duration_ms"), 2000):
                 raise ValueError("Invalid microphone test")
             fields[operation].add("level_only")
+        elif event["schema_version"] == 4 and operation == "record_microphone" and "replay_device_id" in command:
+            speaker = command["replay_device_id"]
+            if not _identifier(speaker) or speaker not in self.speakers or command.get("duration_ms") != 3000:
+                raise ValueError("Invalid microphone playback test")
+            fields[operation].add("replay_device_id")
         if not isinstance(operation, str) or operation not in fields or set(command) != fields[operation]:
             raise ValueError("Invalid operation or command fields")
         if operation == "set_audio_direction":
@@ -350,7 +355,7 @@ class AudioEventReceiver:
             if self.listening is not None and self.listening.process is not None:
                 return self._record(session, request, "rejected", "Stop listening before playback or short recording (half duplex)", notify=False)
             enabled = self.microphone_enabled if operation == "record_microphone" else self.playback_enabled
-            if not enabled:
+            if not enabled or (command.get("replay_device_id") and not self.playback_enabled):
                 return self._record(session, request, "rejected", "Audio direction is disabled", notify=False)
             if self.executor is None or self.fenced:
                 return self._record(session, request, "rejected", "Playback executor unavailable", notify=False)
@@ -400,6 +405,8 @@ class AudioEventReceiver:
             self.fenced |= not self.listening.stop(discard=not self.microphone_enabled)
         def matches(item):
             command = item[2]["command"]
+            if category == "playback" and command.get("replay_device_id"):
+                return device is None or device == command["replay_device_id"]
             direction = "microphone" if command["operation"] == "record_microphone" else "playback"
             return (device is None or command["device_id"] == device) and (category is None or category == direction)
 
@@ -440,7 +447,7 @@ class AudioEventReceiver:
                         if status == "completed" and event["command"]["operation"] == "record_microphone":
                             try:
                                 audio = self.executor.result()
-                                if event["command"].get("level_only"):
+                                if event["command"].get("level_only") or event["command"].get("replay_device_id"):
                                     level = audio["level_dbfs"]
                                     if type(level) is not int or not -100 <= level <= 0:
                                         raise ValueError("Invalid microphone level")

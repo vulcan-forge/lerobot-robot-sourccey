@@ -431,3 +431,44 @@ def test_meter_and_chime_require_permission_and_never_return_audio(receiver):
     assert runtime.submit(tone)["status"] == "queued"
     runtime.tick()
     assert runtime.state()["playing"]
+
+
+def test_replay_requires_both_directions_and_stops_with_speaker(receiver):
+    runtime, player, _ = receiver
+    def replay(name):
+        return dict(event(name, "record_microphone", device_id="microphone", replay_device_id="speaker",
+                          duration_ms=3000, max_duration_ms=8500), schema_version=4)
+    runtime.submit(switches(playback=False))
+    assert runtime.submit(replay("off"))["status"] == "rejected"
+    runtime.submit(switches("on"))
+    assert runtime.submit(replay("test"))["status"] == "queued"
+    runtime.tick()
+    runtime.submit(switches("disable", playback=False))
+    assert player.cancellations == 1
+
+
+def test_replay_uses_same_anonymous_pcm_and_keeps_no_clip(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from lerobot_robot_sourccey.robots.sourccey.modules.events import worker
+    import tempfile
+    original = tempfile.TemporaryFile
+    monkeypatch.setattr(worker.tempfile, "TemporaryFile", lambda **kw: original(dir=tmp_path))
+    task_data = dict(lock_path=str(tmp_path / "lock"), arecord="capture", aplay="play",
+                     device="input", speaker="output", command=dict(operation="record_microphone",
+                     duration_ms=3000, max_duration_ms=8500, replay_device_id="speaker"))
+    (tmp_path / "task.json").write_text(json.dumps(task_data))
+    samples = bytes(range(256)) * 375
+    calls = []
+    def launch(args, **kw):
+        calls.append(args[0])
+        if args[0] == "capture":
+            assert args[-1] == "48000"
+            kw["stdout"].write(samples)
+        else:
+            assert args[3] == "output"
+            assert kw["stdin"].read() == samples
+        return Mock(poll=lambda: 0)
+    execute(tmp_path, popen=launch)
+    assert calls == ["capture", "play"]
+    assert not (tmp_path / "audio.wav").exists()
+    assert set(json.loads((tmp_path / "result.json").read_text())) == {"completed", "level_dbfs"}

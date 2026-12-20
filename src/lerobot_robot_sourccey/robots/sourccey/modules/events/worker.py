@@ -70,10 +70,10 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
                     process.kill()
                 process.wait(timeout=1)
 
-        def run(args, stdout=subprocess.DEVNULL):
+        def run(args, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL):
             if clock() >= deadline or (parent is not None and selector.select(0)):
                 raise RuntimeError("Audio controller disconnected or deadline elapsed")
-            process = popen(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL)
+            process = popen(args, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL)
             try:
                 while True:
                     if clock() >= deadline:
@@ -95,7 +95,7 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
 
         operation = command["operation"]
         result = {"completed": True}
-        if operation == "record_microphone" and command.get("level_only"):
+        if operation == "record_microphone" and (command.get("level_only") or command.get("replay_device_id")):
             # Anonymous RAM file. No saved WAV, stream or retrievable audio artifact.
             frames = command["duration_ms"] * 16
             with tempfile.TemporaryFile(dir="/dev/shm") as pcm:
@@ -106,6 +106,10 @@ def execute(folder, *, popen=subprocess.Popen, clock=time.monotonic, parent=None
                 if len(raw) != frames * 2:
                     raise ValueError("Incomplete microphone test")
                 result["level_dbfs"] = microphone_level(raw)
+                if command.get("replay_device_id"):
+                    pcm.seek(0)
+                    run([task["aplay"], "-q", "-D", task["speaker"], "-t", "raw", "-f", "S16_LE",
+                         "-r", "16000", "-c", "1"], stdin=pcm)
         elif operation == "record_microphone":
             frames = command["duration_ms"] * 16
             run([task["arecord"], "-q", "-D", task["device"], "-t", "wav", "-f", "S16_LE",

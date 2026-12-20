@@ -103,17 +103,25 @@ class LocalAudioExecutor:
         capture = operation == "record_microphone"
         if not (self.config.microphone_allowed if capture else self.config.playback_allowed):
             raise ValueError("Audio direction is disabled in host configuration")
-        if capture and not command.get("level_only"):
+        if capture and not (command.get("level_only") or command.get("replay_device_id")):
             self.artifacts.check_capacity()
         devices = self.config.microphone_devices if capture else self.config.speaker_devices
         device = (self.devices.device("capture" if capture else "playback", command["device_id"])
                   if self.devices is not None else devices[command["device_id"]])
+        replay = command.get("replay_device_id")
+        if replay:
+            if not self.config.playback_allowed:
+                raise ValueError("Speaker playback is disabled")
+            speaker = (self.devices.device("playback", replay) if self.devices is not None
+                       else self.config.speaker_devices[replay])
         self.directory = tempfile.TemporaryDirectory(prefix="task-", dir=self.work_root)
         folder = Path(self.directory.name)
         task = dict(command=command, device=device, voice=self.config.tts_voice,
                     words_per_minute=self.config.tts_words_per_minute,
                     espeak=self.config.espeak_binary, aplay=self.config.aplay_binary,
                     arecord=self.config.arecord_binary, lock_path=str(self.lock_path))
+        if replay:
+            task["speaker"] = speaker
         if operation == "play_audio":
             task["source"] = str(Path(self.config.playback_files[command["artifact_id"]]).resolve(strict=True))
         (folder / "task.json").write_text(json.dumps(task), encoding="utf-8")
@@ -139,11 +147,11 @@ class LocalAudioExecutor:
             return "failed"
         folder = Path(self.directory.name)
         result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
-        if self.command.get("level_only"):
+        if (self.command.get("level_only") or self.command.get("replay_device_id")):
             self.completion = {"level_dbfs": result.pop("level_dbfs")}
         if result != {"completed": True}:
             raise ValueError("Invalid audio worker completion")
-        if self.command["operation"] == "record_microphone" and not self.command.get("level_only"):
+        if self.command["operation"] == "record_microphone" and not (self.command.get("level_only") or self.command.get("replay_device_id")):
             self.completion = self.artifacts.save(folder / "audio.wav")
         self._cleanup()
         return "completed"
