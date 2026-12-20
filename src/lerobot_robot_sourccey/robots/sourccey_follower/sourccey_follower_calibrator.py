@@ -22,6 +22,8 @@ import logging
 from lerobot.motors.feetech.feetech import OperatingMode
 from lerobot.motors.motors_bus import MotorCalibration
 
+from lerobot_robot_sourccey.motors.homing import set_position_homings
+
 logger = logging.getLogger(__name__)
 
 class SourcceyFollowerCalibrator:
@@ -36,15 +38,15 @@ class SourcceyFollowerCalibrator:
     def default_calibrate(self, reverse: bool = False) -> Dict[str, MotorCalibration]:
         """Perform default calibration."""
 
-        homing_offsets = self._initialize_calibration(reverse)
-
         min_ranges = {}
         max_ranges = {}
         default_calibration = self._load_default_calibration(reverse)
-        for motor, m in self.robot.bus.motors.items():
+        for motor in self.robot.bus.motors:
             min_ranges[motor] = default_calibration[motor]["range_min"]
             max_ranges[motor] = default_calibration[motor]["range_max"]
 
+        self.robot.bus.disable_torque()
+        homing_offsets = self._initialize_calibration(reverse)
         self.robot.calibration = self._create_calibration_dict(
             homing_offsets,
             min_ranges,
@@ -99,10 +101,7 @@ class SourcceyFollowerCalibrator:
         Ensure the robot arm is clear of obstacles and people during calibration.
         """
         logger.info(f"Starting automatic calibration of robot {self.robot.id}")
-        try:
-            self.robot.bus.disable_torque()
-        except Exception as exc:
-            logger.warning("Failed to disable torque before full calibration: %s", exc)
+        self.robot.bus.disable_torque()
 
         if (not self.robot.is_calibrated):
             logger.info("Performing preliminary default calibration...")
@@ -118,11 +117,10 @@ class SourcceyFollowerCalibrator:
         # Step 2: Detect actual mechanical limits using current monitoring
         # Note: Torque will be enabled during limit detection
         logger.info("Detecting mechanical limits using current monitoring...")
-        detected_ranges = self._detect_mechanical_limits(reverse)
-
-        # Step 3: Disable torque for safety before setting homing offsets
-        logger.info("Disabling torque for safety...")
-        self.robot.bus.disable_torque()
+        try:
+            detected_ranges = self._detect_mechanical_limits(reverse)
+        finally:
+            self.robot.bus.disable_torque()
 
         # Step 4: Create calibration dictionary
         self.robot.calibration = self._create_calibration_dict(
@@ -169,7 +167,9 @@ class SourcceyFollowerCalibrator:
         """Initialize the calibration of the robot."""
         # Set all motors to half turn homings except shoulder_lift
         homing_offsets = self.robot.bus.set_half_turn_homings()
-        shoulder_lift_homing_offset = self.robot.bus.set_position_homings({"shoulder_lift": 296 if reverse else 3800})
+        shoulder_lift_homing_offset = set_position_homings(
+            self.robot.bus, {"shoulder_lift": 296 if reverse else 3800}
+        )
         homing_offsets["shoulder_lift"] = shoulder_lift_homing_offset["shoulder_lift"]
         return homing_offsets
 
@@ -325,11 +325,7 @@ class SourcceyFollowerCalibrator:
         """
         logger.info("Starting mechanical limit detection...")
 
-        # Enable torque for all motors to allow movement
-        try:
-            self.robot.bus.disable_torque()
-        except Exception as exc:
-            logger.warning("Failed to reset torque state before mechanical limit detection: %s", exc)
+        # The caller disables torque before homing and again on every exit.
         self.robot.bus.enable_torque()
 
         # Get current positions as starting points
@@ -559,5 +555,4 @@ class SourcceyFollowerCalibrator:
 
     def _save_calibration(self) -> None:
         """Save calibration to file."""
-        self.robot.bus.write_calibration(self.robot.calibration)
         self.robot._save_calibration()
