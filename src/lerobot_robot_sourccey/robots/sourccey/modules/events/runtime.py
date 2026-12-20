@@ -83,7 +83,12 @@ class AudioPolicy:
                 "start_listening": {"operation", "device_id"},
                 "stop_listening": {"operation", "stream_id"},
                 "get_listening_chunk": {"operation", "stream_id", "after_sequence"},
+                "test_speaker": {"operation", "device_id", "max_duration_ms"},
             })
+        if event["schema_version"] == 4 and operation == "record_microphone" and "level_only" in command:
+            if command["level_only"] is not True or not _budget(command.get("duration_ms"), 2000):
+                raise ValueError("Invalid microphone test")
+            fields[operation].add("level_only")
         if not isinstance(operation, str) or operation not in fields or set(command) != fields[operation]:
             raise ValueError("Invalid operation or command fields")
         if operation == "set_audio_direction":
@@ -373,7 +378,7 @@ class AudioEventReceiver:
                     playback_enabled=self.playback_enabled, microphone_enabled=self.microphone_enabled,
                     executor_available=self.executor is not None, execution_fenced=self.fenced,
                     capturing=active_operation == "record_microphone" or bool(listening and listening["capturing"]),
-                    playing=active_operation in ("speak_text", "play_audio"), last_error=self.last_error,
+                    playing=active_operation in ("speak_text", "play_audio", "test_speaker"), last_error=self.last_error,
                     transferring=self.microphone_enabled and self.last_transfer is not None and self.clock() - self.last_transfer < 250, listening=listening,
                     capabilities=dict(schema_versions=[2, 3, 4], continuous_listening=self.listening is not None,
                                       independent_switches=True, chunk_bytes=3200, buffer_chunks=64,
@@ -435,9 +440,15 @@ class AudioEventReceiver:
                         if status == "completed" and event["command"]["operation"] == "record_microphone":
                             try:
                                 audio = self.executor.result()
-                                if not isinstance(audio, dict) or not _identifier(audio.get("artifact_id")):
-                                    raise ValueError("Recording metadata unavailable")
-                                extra["audio"] = audio
+                                if event["command"].get("level_only"):
+                                    level = audio["level_dbfs"]
+                                    if type(level) is not int or not -100 <= level <= 0:
+                                        raise ValueError("Invalid microphone level")
+                                    extra["level_dbfs"] = level
+                                else:
+                                    if not isinstance(audio, dict) or not _identifier(audio.get("artifact_id")):
+                                        raise ValueError("Recording metadata unavailable")
+                                    extra["audio"] = audio
                             except Exception:
                                 status = "failed"
                         self.active = None

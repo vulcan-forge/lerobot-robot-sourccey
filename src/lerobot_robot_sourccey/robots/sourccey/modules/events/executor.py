@@ -103,7 +103,7 @@ class LocalAudioExecutor:
         capture = operation == "record_microphone"
         if not (self.config.microphone_allowed if capture else self.config.playback_allowed):
             raise ValueError("Audio direction is disabled in host configuration")
-        if capture:
+        if capture and not command.get("level_only"):
             self.artifacts.check_capacity()
         devices = self.config.microphone_devices if capture else self.config.speaker_devices
         device = (self.devices.device("capture" if capture else "playback", command["device_id"])
@@ -139,9 +139,11 @@ class LocalAudioExecutor:
             return "failed"
         folder = Path(self.directory.name)
         result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+        if self.command.get("level_only"):
+            self.completion = {"level_dbfs": result.pop("level_dbfs")}
         if result != {"completed": True}:
             raise ValueError("Invalid audio worker completion")
-        if self.command["operation"] == "record_microphone":
+        if self.command["operation"] == "record_microphone" and not self.command.get("level_only"):
             self.completion = self.artifacts.save(folder / "audio.wav")
         self._cleanup()
         return "completed"

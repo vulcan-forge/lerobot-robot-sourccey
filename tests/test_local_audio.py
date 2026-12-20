@@ -328,7 +328,9 @@ def test_real_worker_with_fake_utilities_never_opens_audio_devices(tmp_path, mon
     utility.write_text(f"#!{sys.executable}\n" + '''
 import sys, wave
 args = sys.argv[1:]
-if '-w' in args or '-s' in args:
+if 'raw' in args:
+    sys.stdout.buffer.write(b'\\x00\\x10\\x00\\xf0' * 800)
+elif '-w' in args or '-s' in args:
     path = args[args.index('-w') + 1] if '-w' in args else args[-1]
     frames = int(args[args.index('-s') + 1]) if '-s' in args else 1600
     with wave.open(path, 'wb') as out:
@@ -342,7 +344,9 @@ if '-w' in args or '-s' in args:
                              recording_root=str(tmp_path / "store"))
     executor = LocalAudioExecutor(config, "session")
     try:
-        for command in [dict(operation="speak_text", device_id="speaker", text="hello", max_duration_ms=5000),
+        for command in [dict(operation="test_speaker", device_id="speaker", max_duration_ms=5000),
+                        dict(operation="record_microphone", device_id="microphone", level_only=True, duration_ms=100, max_duration_ms=5000),
+                        dict(operation="speak_text", device_id="speaker", text="hello", max_duration_ms=5000),
                         dict(operation="record_microphone", device_id="microphone", duration_ms=100, max_duration_ms=5000)]:
             executor.start(command)
             deadline = time.monotonic() + 8
@@ -354,6 +358,9 @@ if '-w' in args or '-s' in args:
             else:
                 pytest.fail("Synthetic audio worker timed out")
             assert status == "completed"
+            if command.get("level_only"):
+                assert executor.result() == {"level_dbfs": -18}
+                assert not list((tmp_path / "store").rglob("*.wav"))
         assert executor.result()["frames"] == 1600
         assert not list(executor.work_root.iterdir())
     finally:
@@ -403,3 +410,24 @@ def test_bidirectional_wire_recording_download_and_switches(tmp_path, monkeypatc
         client.close()
         channel.close()
     assert channel.error is None
+
+def test_meter_and_chime_require_permission_and_never_return_audio(receiver):
+    runtime, player, _ = receiver
+    level = dict(record("level"), schema_version=4)
+    level["command"]["level_only"] = True
+    tone = dict(event("tone", "test_speaker", device_id="speaker", max_duration_ms=900), schema_version=4)
+    for cmd in (level, tone):
+        assert runtime.submit(cmd)["status"] == "rejected"
+    runtime.submit(switches())
+    level["request_id"] = "permitted-level"
+    assert runtime.submit(level)["status"] == "queued"
+    runtime.tick()
+    player.status = "completed"
+    player.metadata = {"level_dbfs": -30}
+    runtime.tick()
+    result = runtime.submit(level)
+    assert result["level_dbfs"] == -30 and "audio" not in result
+    tone["request_id"] = "permitted-tone"
+    assert runtime.submit(tone)["status"] == "queued"
+    runtime.tick()
+    assert runtime.state()["playing"]

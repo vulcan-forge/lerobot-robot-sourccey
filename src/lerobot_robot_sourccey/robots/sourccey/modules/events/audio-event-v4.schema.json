@@ -133,12 +133,25 @@
             "device_id": {
               "$ref": "#/$defs/id"
             },
+            "level_only": {"const": true},
             "duration_ms": {
               "$ref": "#/$defs/duration"
             },
             "max_duration_ms": {
               "$ref": "#/$defs/duration"
             }
+          },
+          "if": {"required": ["level_only"]},
+          "then": {"properties": {"duration_ms": {"maximum": 2000}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "device_id", "max_duration_ms"],
+          "properties": {
+            "operation": {"const": "test_speaker"},
+            "device_id": {"$ref": "#/$defs/id"},
+            "max_duration_ms": {"$ref": "#/$defs/duration"}
           }
         },
         {
