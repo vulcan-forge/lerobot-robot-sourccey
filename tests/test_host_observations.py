@@ -10,9 +10,75 @@ import pytest
 
 from lerobot_robot_sourccey.robots.protobuf.generated import sourccey_pb2
 from lerobot_robot_sourccey.robots.sourccey.host_observations import (
+    CameraBandwidth,
     ObservationPipeline,
     serialize_snapshot,
 )
+
+
+def test_offered_bitrate_accounts_for_queued_drops_and_control_reserve():
+    idle, active = CameraBandwidth(), CameraBandwidth()
+    for policy, enabled in [(idle, False), (active, True)]:
+        for n in range(16):
+            policy.record(n / 30, 50_000, True, enabled)
+        assert policy.offered_mbps == pytest.approx(12.8)
+    assert active.budget_mbps < idle.budget_mbps
+    assert active.quality < idle.quality
+    before = idle.quality
+    for n in range(16, 31):
+        idle.record(n / 30, 50_000, n % 2 == 0, False)
+    assert idle.offered_mbps == pytest.approx(12)
+    assert idle.quality < before and idle.congested_windows == 1
+
+
+def test_bandwidth_reacts_quickly_but_recovers_gradually_without_a_lan_viewer():
+    policy = CameraBandwidth()
+    initial = policy.quality
+    # A busy PUSH queue is different from having only a web viewer.
+    for n in range(16):
+        policy.record(n / 30, 10_000, n == 0, False)
+    reduced = policy.quality
+    assert reduced < initial
+    for n in range(16, 181):
+        policy.record(n / 30, 10_000, False, False)
+    assert policy.congested_windows <= 2
+    assert policy.MIN_QUALITY < policy.quality < initial
+    for n in range(181, 4000):
+        policy.record(n / 30, 10_000, True, False)
+    assert policy.quality == policy.MAX_QUALITY
+    for n in range(4000, 4300):
+        policy.record(n / 30, 250_000, True, True)
+    assert policy.quality == policy.MIN_QUALITY
+
+
+def test_five_live_jpegs_retain_shape_and_motor_feedback_at_minimum_quality():
+    rng = np.random.default_rng(123)
+    cameras = {
+        name: rng.integers(0, 256, (240, 320, 3), dtype=np.uint8)
+        for name in ("front_left", "front_right", "front_bottom", "wrist_left", "wrist_right")
+    }
+    pipeline = ObservationPipeline()
+    try:
+        for n in range(91):
+            pipeline.bandwidth.record(n / 30, 220_000, True, True)
+        assert pipeline.health()["jpeg_quality"] == CameraBandwidth.MIN_QUALITY
+
+        def submit():
+            pipeline.submit({**observation(value=0.75), **cameras}, {}, 1, motor_fields=True)
+
+        submit()
+        packet = wait_packet(
+            pipeline, 1, predicate=lambda p: len(state(p).cameras) == 5, submit=submit
+        )
+        decoded = state(packet)
+        assert decoded.base_velocity.x_vel == pytest.approx(0.75)
+        assert {c.name for c in decoded.cameras} == cameras.keys()
+        for c in decoded.cameras:
+            original = cameras[c.name]
+            assert cv2.imdecode(np.frombuffer(c.image_data, np.uint8), 1).shape == original.shape
+            assert len(c.image_data) < len(cv2.imencode(".jpg", original)[1]) / 2
+    finally:
+        pipeline.close()
 
 
 def observation(frame=None, value=1, host_time=1000):

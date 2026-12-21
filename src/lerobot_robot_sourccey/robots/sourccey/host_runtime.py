@@ -359,11 +359,14 @@ def remote(
             packet = pipeline.take()
             if packet is not None and packet.tag == control:
                 mailbox.observation(packet.raw, packet.status)
+                sent = False
                 if host.zmq_observation_socket.poll(0, zmq.POLLOUT):
                     try:
                         host.zmq_observation_socket.send(packet.raw, zmq.NOBLOCK)
+                        sent = True
                     except zmq.Again:
                         pass
+                pipeline.bandwidth.record(start, len(packet.raw), sent, control[1])
         hold_deadline = (
             drive.hold.until
             if drive and (drive.previous or drive.hold.key)

@@ -31,8 +31,71 @@ _MOTOR_FIELDS = (
 )
 
 
-def encode_jpeg(frame):
-    success, encoded = cv2.imencode(".jpg", frame)
+class CameraBandwidth:
+    """Host-thread feedback for the next JPEG batch. No socket or device I/O.
+
+    Budget the entire offered stream, including telemetry and packets that
+    did not fit the PUSH queue. Measuring only successful sends would raise
+    quality precisely when a slow reader was falling behind.
+    """
+
+    MIN_QUALITY = 24
+    MAX_QUALITY = 80
+    WINDOW = 0.5
+
+    def __init__(self):
+        self.quality = 44
+        self.offered_mbps = 0.0
+        self.budget_mbps = 14.0
+        self._start = self._last_sent = None
+        self._bytes = self._sent = self._missed = self._clear = 0
+        self._penalty = 0
+        self.congested_windows = 0
+
+    def record(self, now, size, sent, enabled):
+        # A smaller budget reserves more headroom while the controller is on.
+        ceiling = 11.0 if enabled else 14.0
+        self.budget_mbps = max(8.0, ceiling - self._penalty)
+        if self._start is None or now - self._start > 2.0:
+            self._start = now
+            self._bytes = self._sent = self._missed = self._clear = 0
+        self._bytes += size
+        if sent:
+            self._sent += 1
+            self._last_sent = now
+        elif self._last_sent is not None and now - self._last_sent < 1.0:
+            self._missed += 1
+        elapsed = now - self._start
+        if elapsed < self.WINDOW:
+            return
+        self.offered_mbps = self._bytes * 8 / elapsed / 1e6
+        # PUSH is also unwritable with zero subscribers. Do not continuously
+        # degrade the web relay on a robot with no LAN viewer.
+        congested = self._missed >= 2 and self._missed * 5 >= self._sent
+        if congested:
+            self._penalty = min(6, self._penalty + 2)
+            self.congested_windows += 1
+            self.quality = max(self.MIN_QUALITY, self.quality - 10)
+            self._clear = 0
+        elif self.offered_mbps > self.budget_mbps * 1.05:
+            excess = self.offered_mbps / self.budget_mbps - 1
+            self.quality = max(self.MIN_QUALITY, self.quality - min(12, max(2, round(30 * excess))))
+            self._clear = 0
+        else:
+            self._clear += 1
+            # Require sustained headroom before increasing quality. Never
+            # increase frame rate, buffer frames or delay a control tick.
+            if self._clear >= 6:
+                if self.offered_mbps < self.budget_mbps * 0.9:
+                    self.quality = min(self.MAX_QUALITY, self.quality + 3)
+                self._penalty = max(0, self._penalty - 1)
+                self._clear = 0
+        self._start = now
+        self._bytes = self._sent = self._missed = 0
+
+
+def encode_jpeg(frame, quality):
+    success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not success:
         raise ValueError("JPEG encoding failed")
     return encoded.tobytes()
@@ -124,7 +187,8 @@ class ObservationPipeline:
     """
 
     def __init__(self, *, encode=None, serialize=None, clock=None, wall_clock=None):
-        self._encode = encode or encode_jpeg
+        self._encode = encode
+        self.bandwidth = CameraBandwidth()
         self._serialize = serialize or serialize_snapshot
         self._clock = clock or time.monotonic
         self._wall_clock = wall_clock or time.time
@@ -175,7 +239,7 @@ class ObservationPipeline:
             if signatures != self._signatures:
                 if self._video_pending is not None:
                     self._dropped_video += 1
-                self._video_pending = (frames, now, host_time_ms)
+                self._video_pending = (frames, now, host_time_ms, self.bandwidth.quality)
                 self._signatures = signatures
             self._condition.notify_all()
 
@@ -189,6 +253,10 @@ class ObservationPipeline:
     def health(self):
         with self._condition:
             return {
+                "jpeg_quality": self.bandwidth.quality,
+                "budget_mbps": self.bandwidth.budget_mbps,
+                "offered_mbps": round(self.bandwidth.offered_mbps, 2),
+                "congested_windows": self.bandwidth.congested_windows,
                 "serialization_error": self._serialization_error,
                 "video_errors": {
                     name: frame.error
@@ -207,7 +275,7 @@ class ObservationPipeline:
                 )
                 if self._closed:
                     return
-                frames, sampled_at, host_time_ms = self._video_pending
+                frames, sampled_at, host_time_ms, quality = self._video_pending
                 self._video_pending = None
             video = {}
             for name, frame in frames.items():
@@ -215,7 +283,7 @@ class ObservationPipeline:
                     if self._closed:
                         return
                 try:
-                    image = self._encode(frame)
+                    image = self._encode(frame) if self._encode else encode_jpeg(frame, quality)
                     if not image or len(image) > MAX_PACKET_BYTES:
                         raise ValueError("Invalid encoded camera frame size")
                     video[name] = Video(image, sampled_at, host_time_ms)
