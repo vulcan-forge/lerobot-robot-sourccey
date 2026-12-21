@@ -15,7 +15,10 @@ from lerobot_robot_sourccey.robots.sourccey.host_control import RelayMailbox
 @pytest.fixture(autouse=True)
 def simulated_servo_probe(monkeypatch):
     # Hardware is simulated here; real probe ownership is tested separately.
-    monkeypatch.setattr(observations, "ServoProbe", lambda config: Mock())
+    from lerobot_robot_sourccey.robots.sourccey.servo_health import observation_connections
+    probe = Mock()
+    probe.snapshot.return_value = observation_connections({})
+    monkeypatch.setattr(observations, "ServoProbe", lambda config: probe)
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +74,10 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
         "arms": {side: {"ready": True} for side in ("left", "right")},
     }
     controller.get_observation.return_value = {"x.vel": 0.0}
+    controller.servo_connections.return_value = {
+        "left_gripper": {"connected": True, "age_s": 0.1},
+        "right_gripper": {"connected": False, "age_s": 0.2},
+    }
     monkeypatch.setattr(
         observations, "make_cameras_from_configs", lambda _: {"front": camera}
     )
@@ -123,6 +130,8 @@ def test_observation_host_discards_early_actions_and_keeps_streaming_after_timeo
         )
     # The first action before enabling, and the action buffered during enabling, never execute.
     assert controller.send_action.call_count == 3
+    assert len(states[0]["motors"]) == 12
+    assert states[1]["motors"] == controller.servo_connections.return_value
     assert controller.send_action.call_args.args[0] == {"x.vel": pytest.approx(0.4)}
     assert [v["control"]["actions_enabled"] for v in states] == [
         False,

@@ -315,3 +315,13 @@ def test_even_explicit_local_pairing_cannot_forward_a_token_to_public_http_or_em
 
     with pytest.raises(ValueError):
         _fetch_active_robot_session(origin, "test-token", allow_insecure_local=True)
+
+
+def test_manual_speed_presets_and_release():
+    from lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.codec import RelayCodec
+
+    for level, expected in enumerate((0.8, 0.9, 1.0)):
+        for key, axis in (("w", "x.vel"), ("a", "y.vel"), ("z", "theta.vel")):
+            codec = RelayCodec()
+            assert codec._manual({"keys": [key], "speed": level})[axis] == expected
+            assert codec._manual({"keys": [], "speed": level})[axis] == 0

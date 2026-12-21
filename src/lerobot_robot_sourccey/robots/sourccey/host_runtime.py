@@ -278,6 +278,12 @@ def remote(
             if not obs and not observing:
                 raise SessionEnded("No robot observation")
             telemetry = monitor.snapshot()
+            # Reuse the cached probe/controller snapshot for LAN, relay and kiosk.
+            # No serial reads from the observation publishing loop.
+            snapshot = getattr(robot, "servo_connections", None)
+            motors = snapshot() if callable(snapshot) else None
+            if isinstance(motors, dict):
+                telemetry["motors"] = motors
             telemetry.update(
                 cameras=dict(robot._camera_health),
                 capabilities=robot.control_capabilities(),
@@ -365,7 +371,7 @@ def status_sample(robot, telemetry):
         "pid": os.getpid(),
         "at": time.monotonic(),
         "control": telemetry.get("control", {}),
-        "motors": robot.servo_connections(),
+        "motors": telemetry["motors"] if "motors" in telemetry else robot.servo_connections(),
         "events": telemetry.get("events", {}),
         "capabilities": robot.control_capabilities(),
         "cameras": {
