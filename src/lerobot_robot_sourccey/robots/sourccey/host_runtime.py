@@ -159,8 +159,11 @@ def remote(
     stack.callback(stop_relay, relay)
     pipeline = ObservationPipeline()
     stack.callback(pipeline.close)
-    session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
     observing = observation_only
+    def new_session():
+        return CommandSession(robot, config.watchdog_timeout_ms / 1000, shared=observing)
+
+    session = new_session()
     drive = None
     control_request = None
     mailbox.viewing(observing)
@@ -214,11 +217,21 @@ def remote(
                     raise ValueError("Invalid observation host control packet")
                 if manual_packet is None:
                     drive = None
-                    session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
+                    session = new_session()
                     changed = True
         generation, cloud_command = mailbox.take_command()
         try:
-            raw = host.zmq_cmd_socket.recv(zmq.NOBLOCK)
+            frame = host.zmq_cmd_socket.recv(zmq.NOBLOCK, False)
+            peer = None
+            if isinstance(frame, zmq.Frame):
+                # Keep distinct LAN peers apart without trusting a caller-supplied ID.
+                try:
+                    peer = frame.get("Peer-Address")
+                except zmq.ZMQError:
+                    pass
+                raw = frame.bytes
+            else:
+                raw = frame
         except zmq.Again:
             raw = None
         enabled = not observing or robot.actions_enabled
@@ -228,7 +241,7 @@ def remote(
                 session.tick(generation)
                 if drive is not None:
                     drive.expire()
-                if manual_packet is not None and session.owner in (
+                if manual_packet is not None and not session.leases and session.owner in (
                     None,
                     ("kiosk", None),
                 ):
@@ -244,7 +257,7 @@ def remote(
                 ):
                     drive.tick()
                 if raw is not None:
-                    session.accept(("lan", None), raw)
+                    session.accept(("lan", peer), raw)
                 if cloud_command is not None:
                     connection, payload = cloud_command
                     session.accept(
@@ -262,10 +275,10 @@ def remote(
                 robot.disable_actions()
                 drive = None
                 robot.control_error = str(exc)[:200]
-                session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
+                session = new_session()
         if not enabled:
             drive = None
-            session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
+            session = new_session()
         mailbox.control(session.owner, session.command_deadline)
         action_state = (control_request, not observing or robot.actions_enabled)
         transitioned = previous_control is None or action_state != previous_control[:2]
@@ -290,6 +303,7 @@ def remote(
                 host_time_ms=int(time.time() * 1000),
                 control={
                     "owner": session.owner[0] if session.owner else None,
+                    "drivers": session.drivers,
                     "request_id": control_request,
                     "actions_enabled": not observing or robot.actions_enabled,
                     "error": robot.control_error if observing else "",
@@ -333,6 +347,7 @@ def remote(
                 control_request,
                 not observing or robot.actions_enabled,
                 session.owner,
+                tuple(sorted(session.drivers.items())),
             )
             if (
                 timestamps != frames

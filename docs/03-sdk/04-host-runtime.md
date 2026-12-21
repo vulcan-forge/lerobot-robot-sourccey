@@ -22,13 +22,20 @@ so rapid direction changes do not clear smoothing state.
 
 ## Remote ownership and expiry
 
-Standalone local and remote hosts are separate explicit sessions. The kiosk
-shares its observation host with touchscreen and workstation control. The first
-valid command claims the kiosk, existing LAN transport or a specific cloud connection.
-The other source cannot take over or refresh its watchdog. LAN retains its
-trusted-network protocol and zero-deadline compatibility; it does not provide
-individual authentication for clients sharing that transport. Use one authorized
-workstation on an isolated robot LAN.
+The kiosk's observation host supports simultaneous bounded inputs from Studio
+Desktop over LAN and one paired web session. The first accepted input for
+each part claims that part until release or expiry. The map in
+`telemetry.control.drivers` identifies the current source of `base`, `lift`,
+`left` and `right`. An occupied part rejects a conflicting command in full.
+For example, Desktop can drive while the browser steps the right arm.
+An explicit Stop from either client ends action acceptance for both.
+
+The `owner` field still covers exclusive sessions, including kiosk driving and
+legacy LAN commands without deadlines. Standalone hosts are exclusive too.
+LAN commands use ZeroMQ PUSH to port 5555 and observations use PULL on 5556
+by default. Observation frames are distributed among LAN readers. Use a
+single Desktop on a trusted robot LAN. Peer addresses cannot authenticate
+individual users. The paired browser uses the WebSocket relay.
 
 Hosts advertising `persistent_actions: true` keep action acceptance enabled
 between commands. Zero velocity is an ordinary base patch; there is no special
@@ -36,10 +43,10 @@ release message. A lift jog ends by targeting its current measured position.
 
 The default watchdog is 500 ms. An arm-only command cannot refresh a previous
 base/lift lease. Invalid messages and WebSocket heartbeats do not refresh motion.
-Timeout or owning cloud connection loss stops base/lift and holds arms, clears
-active motion deadlines, and leaves action acceptance enabled. No old motion is
-replayed. Cloud connection loss releases ownership; a fresh authorized connection
-must submit a new, unexpired command. Expiry retains the same source owner.
+Expiry stops the affected parts and releases their claims. Cloud connection loss
+stops the cloud-controlled parts. Other drivers' independent commands keep their
+original deadlines. A rejected packet is never replayed. A new authorized
+connection must submit fresh input. Exclusive sessions retain their source on expiry.
 Explicit `stop_motion: true` ends action acceptance and requires a new explicit
 start operation. Hardware failures and shutdown also end the session.
 Before any source claims control, the relay may retry without authorizing motion.
@@ -91,8 +98,8 @@ Local input also accepts `wa`, `wd`, `sa` and `sd` for diagonal driving. These u
 
 The supervised observation host accepts expiring kiosk drive packets over its
 inherited Unix datagram channel while actions are explicitly enabled. No second
-hardware owner or LAN client is started. The first valid kiosk/LAN/cloud input
-source owns that action session. Kiosk input uses the unchanged desktop keyboard
+hardware owner or LAN client is started. The touchscreen can claim exclusive
+control when no remote driver has an active claim. Kiosk input uses the desktop keyboard
 mapper, speeds and X/Y slew; lift-only input never sends wheel targets. Release
 and the 300 ms deadman stop movement. An expired press cannot be renewed. Kiosk
 ownership remains until action disable/enable, so queued workstation commands

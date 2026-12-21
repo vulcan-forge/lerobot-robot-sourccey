@@ -134,6 +134,10 @@ class ObservationRobot:
         if self.controller is not None:
             self.controller.stop_motion()
 
+    def stop_components(self, parts):
+        if self.controller is not None:
+            self.controller.stop_components(parts)
+
     def update(self):
         if self.controller is not None:
             self.controller.update()

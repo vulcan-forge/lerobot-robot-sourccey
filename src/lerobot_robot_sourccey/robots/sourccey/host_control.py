@@ -154,12 +154,16 @@ class RelayMailbox:
 class CommandSession:
     """Action acceptance persists; motion leases expire independently."""
 
-    def __init__(self, robot, timeout_s=0.5, *, clock=None, wall_clock=None):
+    def __init__(self, robot, timeout_s=0.5, *, clock=None, wall_clock=None, shared=False):
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("Command watchdog must be positive and finite")
         self.robot, self.timeout_s = robot, timeout_s
         self.clock, self.wall_clock = clock or time.monotonic, wall_clock or time.time
         self.owner = None
+        # Only the explicitly started observation host shares bounded commands.
+        # Legacy streams and dedicated controllers retain exclusive ownership.
+        self.shared = shared
+        self.leases = {}
         self.last_command = self.last_motion = None
         self.command_deadline = self.motion_deadline = self.lift_deadline = None
         self._base_targets = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
@@ -167,6 +171,8 @@ class CommandSession:
 
     @property
     def deadline(self):
+        if self.leases:
+            return min(deadline for _, deadline in self.leases.values())
         return min(
             (
                 value
@@ -183,6 +189,7 @@ class CommandSession:
     def halt(self):
         """Stop physical motion without closing action acceptance."""
         self.robot.stop_motion()
+        self.leases.clear()
         self._base_targets = dict.fromkeys(self._base_targets, 0.0)
         self.command_deadline = self.motion_deadline = self.lift_deadline = None
 
@@ -192,9 +199,60 @@ class CommandSession:
             self.halt()
         raise SessionEnded(reason + ". Start a new control session.")
 
+    @property
+    def drivers(self):
+        return {part: source[0] for part, (source, _) in self.leases.items()}
+
+    def _expire(self, now, *, check_connection=False, connection=None):
+        expired = {
+            part for part, (source, deadline) in self.leases.items()
+            if now >= deadline or (check_connection and source[0] == "cloud" and source[1] != connection)
+        }
+        if not expired:
+            return
+        for part in expired:
+            del self.leases[part]
+        if "base" in expired:
+            self._base_targets = dict.fromkeys(self._base_targets, 0.0)
+        if self.leases:
+            self.robot.stop_components(expired)
+        else:
+            self.halt()
+
+    def _accept_shared(self, source, action, deadline, authorized):
+        parts = set()
+        if any(key in action for key in self._base_targets):
+            parts.add("base")
+        if "z.pos" in action:
+            parts.add("lift")
+        for side in ("left", "right"):
+            if "untorque_" + side in action or any(k.startswith(side + "_") for k in action):
+                parts.add(side)
+        self._expire(self.clock())
+        # Never apply a subset of a mixed command, even if it contains zeros.
+        if not parts or any(p in self.leases and self.leases[p][0] != source for p in parts):
+            return False
+        remaining = (deadline - self.wall_clock() * 1000) / 1000
+        if remaining <= 0 or not authorized():
+            return False
+        now = self.clock()
+        until = now + min(remaining, self.timeout_s)
+        if not self.robot.send_action(action):
+            self.end("Robot rejected command")
+        self.robot.update()
+        self.last_command = now
+        for part in parts:
+            self.leases[part] = (source, until)
+        if "base" in parts:
+            self._base_targets.update({k: action[k] for k in self._base_targets if k in action})
+            if not any(self._base_targets.values()):
+                del self.leases["base"]
+        return True
+
     def tick(self, cloud_connection=None):
         if self.closed:
             raise SessionEnded("Control session has ended")
+        self._expire(self.clock(), check_connection=True, connection=cloud_connection)
         if (
             self.owner
             and self.owner[0] == "cloud"
@@ -211,8 +269,6 @@ class CommandSession:
     def accept(self, source, payload, *, authorized=lambda: True):
         if self.closed:
             raise SessionEnded("Control session has ended")
-        if self.owner is not None and source != self.owner:
-            return False
         if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_COMMAND_BYTES:
             return False
         try:
@@ -232,7 +288,6 @@ class CommandSession:
         # Recheck after decoding. A reconnect or slow decoder grants no new lease.
         if not authorized():
             return False
-        self.tick(source[1] if cloud else None)
         if (
             msg.expires_at_unix_ms
             and self.wall_clock() * 1000 >= msg.expires_at_unix_ms
@@ -240,6 +295,15 @@ class CommandSession:
             return False
         if action.get("stop_motion"):
             self.end("Explicit stop received")
+        if self.owner is not None and source != self.owner:
+            return False
+        if self.shared and self.owner is None and msg.expires_at_unix_ms:
+            return self._accept_shared(source, action, msg.expires_at_unix_ms, authorized)
+        if self.leases:
+            return False
+        self.tick(source[1] if cloud else None)
+        if msg.expires_at_unix_ms and self.wall_clock() * 1000 >= msg.expires_at_unix_ms:
+            return False
         if not self.robot.send_action(action):
             self.end("Robot rejected command")
         self.robot.update()

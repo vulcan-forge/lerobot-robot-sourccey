@@ -512,13 +512,18 @@ class Sourccey(Robot):
 
     def stop_motion(self) -> None:
         """Stop base and lift while retaining arm holding torque."""
-        self.stop_base()
-        try:
-            self.z_actuator.stop_position_controller()
-        except Exception as exc:
-            logger.warning("Failed to stop lift controller: %s", exc)
+        self.stop_components({"base", "lift", "left", "right"})
+
+    def stop_components(self, parts: set[str]) -> None:
+        if "base" in parts:
+            self.stop_base()
+        if "lift" in parts:
+            try:
+                self.z_actuator.stop_position_controller()
+            except Exception as exc:
+                logger.warning("Failed to stop lift controller: %s", exc)
         for side, arm in (("left", self.left_arm), ("right", self.right_arm)):
-            if not getattr(self, f"untorque_{side}_prev"):
+            if side in parts and not getattr(self, f"untorque_{side}_prev"):
                 try:
                     arm.bus.sync_write("Goal_Position", arm.bus.sync_read("Present_Position"))
                 except Exception as exc:

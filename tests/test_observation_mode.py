@@ -489,7 +489,7 @@ def test_host_discards_results_from_previous_action_generation(monkeypatch):
         None,
         None,
         SimpleNamespace(
-            tag=("enable", True, None),
+            tag=("enable", True, None, ()),
             raw=b"obsolete-enabled",
             status=b"obsolete-status",
         ),
@@ -520,7 +520,7 @@ def test_host_discards_results_from_previous_action_generation(monkeypatch):
             control_channel=channel,
             observation_only=True,
         )
-    assert pipeline.submit.call_args.args[2] == ("disable", False, None)
+    assert pipeline.submit.call_args.args[2] == ("disable", False, None, ())
     host.zmq_observation_socket.send.assert_not_called()
     assert not robot.actions_enabled
     pipeline.close.assert_called_once()
