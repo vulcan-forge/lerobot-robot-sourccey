@@ -94,6 +94,9 @@ class SourcceyConfig(RobotConfig):
     dc_motors_config: dict = field(default_factory=sourccey_dc_motors_config)
     dc_motors: dict = field(default_factory=sourccey_dc_motors)
 
+    # Per-base calibration. Preserve the public positive-X-forward convention.
+    invert_forward: bool = False
+
     # Optional robot-side wheel startup ramp. Immediate PWM targets by default.
     wheel_soft_start_enabled: bool = False
     wheel_soft_start_duration_s: float = 0.5

@@ -18,6 +18,7 @@
 import argparse
 import json
 import logging
+import os
 import signal
 import socket
 import uuid
@@ -72,6 +73,12 @@ def build_parser():
         "--status-path", type=Path, help="Optional atomic local status snapshot"
     )
     parser.add_argument(
+        "--invert-forward",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("SOURCCEY_INVERT_FORWARD") == "1",
+        help="Invert only the physical forward/back axis on this base, including odometry",
+    )
+    parser.add_argument(
         "--wheel-soft-start",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -97,6 +104,7 @@ def main(argv=None):
     silence_camera_warnings_for_host()
     robot_config = SourcceyConfig(
         id="sourccey",
+        invert_forward=args.invert_forward,
         wheel_soft_start_enabled=args.wheel_soft_start,
         wheel_soft_start_duration_s=args.wheel_soft_start_duration_s,
         **({"cameras": {}} if args.mode == "local" else {}),

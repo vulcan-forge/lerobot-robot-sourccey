@@ -43,10 +43,12 @@ class Sourccey(Robot):
 
     config_class = SourcceyConfig
     name = "sourccey"
+    _forward_sign = 1
 
     def __init__(self, config: SourcceyConfig):
         super().__init__(config)
         self.config = config
+        self._forward_sign = -1 if config.invert_forward else 1
 
         left_arm_config = SourcceyFollowerConfig(
             id=f"{config.id}_left" if config.id else None,
@@ -525,6 +527,7 @@ class Sourccey(Robot):
     def control_capabilities(self) -> dict:
         return {"motion_commands": True, "stop_motion": True, "command_expiry": True, "persistent_actions": True,
                 "base_ready": self._z_hardware_available,
+                "forward_inverted": self._forward_sign == -1,
                 "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
                 "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],
                 "gripper_range": [0, 100],
@@ -569,10 +572,10 @@ class Sourccey(Robot):
         y: float,
         theta: float,
     ) -> dict:
-        velocity_vector = np.array([x, y, theta], dtype=float)
+        velocity_vector = np.array([self._forward_sign * x, y, theta], dtype=float)
 
         # Columns correspond to [x, y (strafe), theta (turn)]. The X/Y
-        # polarities match Sourccey's installed motor wiring: positive X moves
+        # polarities match the standard motor wiring: positive X moves
         # forward and positive Y strafes left. Rotation uses the existing
         # positive-left convention.
         m = np.array([
@@ -620,7 +623,7 @@ class Sourccey(Robot):
         x, y, theta = velocity_vector
 
         return {
-            "x.vel": self.clean_value(x),
+            "x.vel": self.clean_value(self._forward_sign * x),
             "y.vel": self.clean_value(y),
             "theta.vel": self.clean_value(theta),
         }

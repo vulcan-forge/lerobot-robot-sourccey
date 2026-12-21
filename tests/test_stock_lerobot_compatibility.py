@@ -132,6 +132,26 @@ def test_base_kinematics_match_installed_wasd_directions() -> None:
     assert robot._wheel_normalized_to_body(left)["y.vel"] == pytest.approx(1.0)
 
 
+def test_forward_inversion_is_host_local_and_reversible(monkeypatch) -> None:
+    from lerobot_robot_sourccey.robots.sourccey.sourccey_host import build_parser
+
+    monkeypatch.delenv("SOURCCEY_INVERT_FORWARD", raising=False)
+    assert not build_parser().parse_args([]).invert_forward
+    monkeypatch.setenv("SOURCCEY_INVERT_FORWARD", "1")
+    assert build_parser().parse_args([]).invert_forward
+    assert not build_parser().parse_args(["--no-invert-forward"]).invert_forward
+
+    standard = object.__new__(Sourccey)
+    calibrated = object.__new__(Sourccey)
+    calibrated._forward_sign = -1
+    for x, y, yaw in [(0.9, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, -1), (0.3, -0.2, 0.1), (0, 0, 0)]:
+        wheels = calibrated._body_to_wheel_normalized(x, y, yaw)
+        assert wheels == standard._body_to_wheel_normalized(-x, y, yaw)
+        assert calibrated._wheel_normalized_to_body(wheels) == pytest.approx(
+            {"x.vel": x, "y.vel": y, "theta.vel": yaw}
+        )
+
+
 def test_composite_teleoperator_uses_edges_for_toggles(tmp_path: Path) -> None:
     teleop = make_teleoperator(tmp_path)
     first = teleop._base_action({"n"})

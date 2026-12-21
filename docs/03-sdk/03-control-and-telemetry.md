@@ -30,7 +30,14 @@ stop. Normal release sends ordinary zero wheel velocities (and measured lift
 position when ending a jog); only explicit Stop ends action acceptance.
 
 Base X/Y/yaw are normalized motor commands, **not metres/second or radians/second**.
-Positive X is forward, positive Y left, positive yaw left. Manual Inkling controls
+Positive X is forward, positive Y left, positive yaw left. A base with reversed
+forward and backward motion and correct strafe and yaw can use the host option
+`--invert-forward` or the robot service environment variable
+`SOURCCEY_INVERT_FORWARD=1`. The default is off. The host applies the same
+correction to wheel commands and measured velocity. Stop actions before
+changing the setting and restart the host to apply it. Leave client bindings unchanged.
+
+Manual Inkling controls
 request magnitude 0.8; the model tool allows up to 0.8. The robot applies the
 requested value immediately by default, with the startup ramp disabled. Lift position is calibrated −100 to +100; held jogging
 keeps a target only two units ahead of fresh measured position. Joint positions
