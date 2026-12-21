@@ -39,7 +39,9 @@ class CameraBandwidth:
     quality precisely when a slow reader was falling behind.
     """
 
-    MIN_QUALITY = 24
+    # Below the normal floor only when the LAN queue is under pressure.
+    MIN_QUALITY = 12
+    NORMAL_FLOOR = 24
     MAX_QUALITY = 80
     WINDOW = 0.5
 
@@ -77,16 +79,17 @@ class CameraBandwidth:
             self.congested_windows += 1
             self.quality = max(self.MIN_QUALITY, self.quality - 10)
             self._clear = 0
-        elif self.offered_mbps > self.budget_mbps * 1.05:
-            excess = self.offered_mbps / self.budget_mbps - 1
-            self.quality = max(self.MIN_QUALITY, self.quality - min(12, max(2, round(30 * excess))))
-            self._clear = 0
         else:
+            # A clear send queue must recover its budget even if the current
+            # scene cannot fit the penalized budget at the quality floor.
             self._clear += 1
-            # Require sustained headroom before increasing quality. Never
-            # increase frame rate, buffer frames or delay a control tick.
+            floor = self.MIN_QUALITY if self._penalty else self.NORMAL_FLOOR
+            if self.offered_mbps > self.budget_mbps * 1.05:
+                excess = self.offered_mbps / self.budget_mbps - 1
+                drop = min(12, max(2, round(30 * excess)))
+                self.quality = max(min(floor, self.quality), self.quality - drop)
             if self._clear >= 6:
-                if self.offered_mbps < self.budget_mbps * 0.9:
+                if self.quality < floor or self.offered_mbps < self.budget_mbps * 0.9:
                     self.quality = min(self.MAX_QUALITY, self.quality + 3)
                 self._penalty = max(0, self._penalty - 1)
                 self._clear = 0

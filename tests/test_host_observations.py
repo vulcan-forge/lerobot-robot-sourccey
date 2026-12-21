@@ -48,7 +48,20 @@ def test_bandwidth_reacts_quickly_but_recovers_gradually_without_a_lan_viewer():
     assert policy.quality == policy.MAX_QUALITY
     for n in range(4000, 4300):
         policy.record(n / 30, 250_000, True, True)
+    assert policy.quality == policy.NORMAL_FLOOR
+
+
+def test_clear_link_recovers_even_when_all_five_jpegs_exceed_penalized_budget():
+    policy = CameraBandwidth()
+    # Reproduce the sustained 48 KB batches seen in the LAN test.
+    for n in range(91):
+        policy.record(n / 30, 48_000, n % 2 == 0, False)
     assert policy.quality == policy.MIN_QUALITY
+    assert policy.budget_mbps == 8
+    for n in range(91, 1000):
+        policy.record(n / 30, 48_000, True, False)
+    assert policy.budget_mbps == 14
+    assert policy.quality > policy.NORMAL_FLOOR
 
 
 def test_five_live_jpegs_retain_shape_and_motor_feedback_at_minimum_quality():
@@ -60,7 +73,7 @@ def test_five_live_jpegs_retain_shape_and_motor_feedback_at_minimum_quality():
     pipeline = ObservationPipeline()
     try:
         for n in range(91):
-            pipeline.bandwidth.record(n / 30, 220_000, True, True)
+            pipeline.bandwidth.record(n / 30, 220_000, n % 2 == 0, True)
         assert pipeline.health()["jpeg_quality"] == CameraBandwidth.MIN_QUALITY
 
         def submit():
