@@ -4,6 +4,7 @@ import asyncio
 import logging
 import secrets
 import threading
+import time
 from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import urlparse
@@ -25,6 +26,28 @@ def _emit(message: str) -> None:
     logger.info(message)
 
 
+class LookupFailures:
+    """Bound outage traffic and keep one useful report per minute."""
+
+    def __init__(self):
+        self.attempts = 0
+        self.next_report = 0.0
+
+    def failed(self, now):
+        self.attempts += 1
+        report = now >= self.next_report
+        if report:
+            self.next_report = now + 60
+        # A five-second lookup plus the retry interval must fit Studio startup.
+        return min(12, 2 ** min(self.attempts, 4)), report
+
+    def recovered(self):
+        attempts = self.attempts
+        self.attempts = 0
+        self.next_report = 0.0
+        return attempts
+
+
 class HostWebsocketRelayConfig(Protocol):
     websocket_relay_autostart: bool
     websocket_relay_forward_observations: bool
@@ -42,6 +65,7 @@ class WebsocketRelayManager:
         if mailbox is None:
             raise ValueError("Start WebSocket control through the shared Sourccey host")
         self._loop = self._runner_task = None
+        self.state = "offline"
         self.config = config
         self.mailbox = mailbox
         self.event_endpoint, self.event_identity = event_endpoint, event_identity
@@ -125,18 +149,6 @@ class WebsocketRelayManager:
 
         _emit(f"[{_utc_now()}] websocket_relay.thread_started")
 
-        def _redact_ws_url(ws_url: str) -> str:
-            token_marker = "token="
-            token_idx = ws_url.find(token_marker)
-            if token_idx == -1:
-                return ws_url
-            token_start = token_idx + len(token_marker)
-            token_end = ws_url.find("&", token_start)
-            if token_end == -1:
-                token_end = len(ws_url)
-            visible = ws_url[token_start : min(token_start + 4, token_end)]
-            return f"{ws_url[:token_start]}{visible}...redacted{ws_url[token_end:]}"
-
         async def _runner() -> None:
             self._loop = asyncio.get_running_loop()
             self._runner_task = asyncio.current_task()
@@ -149,14 +161,23 @@ class WebsocketRelayManager:
             connecting_logged = False
             localhost_warning_logged = False
             logged_connected_session_id: str | None = None
-            connected_once = False
+            failures = LookupFailures()
+
+            def recovered():
+                attempts = failures.recovered()
+                if attempts:
+                    _emit(f"[{_utc_now()}] websocket_relay.lookup_recovered attempts={attempts}")
+
             stale_session_wait_logged_for: str | None = None
 
             while not self._stop_event.is_set():
                 try:
-                    cfg = WebsocketRelayConfig.from_env()
+                    cfg = await asyncio.to_thread(WebsocketRelayConfig.from_env)
+                    recovered()
                     waiting_for_session_logged = False
                 except NoActiveRobotSessionError as exc:
+                    recovered()
+                    self.state = "idle"
                     stale_session_wait_logged_for = None
                     logged_connected_session_id = None
                     if not waiting_for_session_logged:
@@ -171,15 +192,19 @@ class WebsocketRelayManager:
                     waiting_for_session_logged = False
                     stale_session_wait_logged_for = None
                     logged_connected_session_id = None
-                    # Startup/session discovery can fail transiently when the host is
-                    # launched manually before the cloud relay is ready. Keep those
-                    # retries silent until we have established a real relay session.
-                    if connected_once:
+                    delay, report = failures.failed(time.monotonic())
+                    reason = str(exc).lower()
+                    self.state = (
+                        "unauthorized" if "unauthorized" in reason
+                        else "timeout" if "timed out" in reason
+                        else "unavailable"
+                    )
+                    if report:
                         _emit(
-                            f"[{_utc_now()}] websocket_relay.config_failed "
-                            f"error_type={type(exc).__name__} error={exc!r}"
+                            f"[{_utc_now()}] websocket_relay.lookup_failed "
+                            f"reason={self.state} attempts={failures.attempts} retry_in_s={delay}"
                         )
-                    await asyncio.sleep(2.0)
+                    await asyncio.sleep(delay)
                     continue
 
                 if stale_session_wait_logged_for != cfg.websocket_relay_session_id:
@@ -197,14 +222,15 @@ class WebsocketRelayManager:
                     )
                     localhost_warning_logged = True
 
-                redacted_ws_url = _redact_ws_url(cfg.ws_url)
+                self.state = "connecting"
 
                 connection = secrets.token_hex(16)
 
                 def _on_connected(
                     active_cfg: WebsocketRelayConfig, connection=connection
                 ) -> None:
-                    nonlocal connected_once, logged_connected_session_id
+                    nonlocal logged_connected_session_id
+                    self.state = "connected"
                     if self.mailbox is not None:
                         self.mailbox.state(connection, True)
                     if (
@@ -212,12 +238,7 @@ class WebsocketRelayManager:
                         == active_cfg.websocket_relay_session_id
                     ):
                         return
-                    _emit(
-                        f"[{_utc_now()}] websocket_relay.connected "
-                        f"session_id={active_cfg.websocket_relay_session_id} "
-                        f"robot_id={active_cfg.robot_id}"
-                    )
-                    connected_once = True
+                    _emit(f"[{_utc_now()}] websocket_relay.connected")
                     logged_connected_session_id = active_cfg.websocket_relay_session_id
 
                 bridge = WebsocketRelayBridge(
@@ -252,13 +273,15 @@ class WebsocketRelayManager:
                     if not connecting_logged:
                         _emit(
                             f"[{_utc_now()}] websocket_relay.connecting "
-                            f"mode={mode} ws_url={redacted_ws_url} "
+                            f"mode={mode} "
                             f"retry_in_s={INITIAL_CONNECT_RETRY_DELAY_S:.1f} "
                             "retry_logging=silent_until_connected"
                         )
                         connecting_logged = True
                     await bridge.run_forever()
                 except websockets.ConnectionClosed as exc:
+                    self.state = "disconnected"
+                    logged_connected_session_id = None
                     retry_delay_s = _disconnect_retry_delay(exc)
                     if _is_stale_session_disconnect(exc):
                         stale_session_wait_logged_for = cfg.websocket_relay_session_id
@@ -266,9 +289,7 @@ class WebsocketRelayManager:
                         stale_session_wait_logged_for = None
                         _emit(
                             f"[{_utc_now()}] websocket_relay.disconnected "
-                            f"session_id={cfg.websocket_relay_session_id} "
-                            f"robot_id={cfg.robot_id} "
-                            f"code={exc.code} reason={exc.reason or 'none'} reconnect_in_s={retry_delay_s:.1f}"
+                            f"code={exc.code} reconnect_in_s={retry_delay_s:.1f}"
                         )
                     if self._stop_event.is_set():
                         break
@@ -276,6 +297,8 @@ class WebsocketRelayManager:
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001
+                    self.state = "unavailable"
+                    logged_connected_session_id = None
                     stale_session_wait_logged_for = None
                     if self._stop_event.is_set():
                         break
@@ -295,6 +318,7 @@ class WebsocketRelayManager:
             )
             logger.warning("Websocket relay thread exited: %s", exc)
         finally:
+            self.state = "offline"
             self._loop = self._runner_task = None
 
 

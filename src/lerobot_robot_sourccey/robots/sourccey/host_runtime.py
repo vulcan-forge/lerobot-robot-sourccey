@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -113,6 +114,19 @@ def local(robot, monitor, *, channel, publish=lambda *_: None):
             wake.wait(min(cadence.next, deadline))
 
 
+class Activity:
+    """Bounded host events. No command payloads, addresses or credentials."""
+
+    def __init__(self):
+        self.events = deque(maxlen=20)
+        self.last = {}
+
+    def record(self, key, value):
+        if self.last.get(key) != value:
+            self.last[key] = value
+            self.events.append({"at": int(time.time() * 1000), "event": key + "." + value})
+
+
 def remote(
     robot,
     config,
@@ -155,6 +169,7 @@ def remote(
     last_sample = last_frame = 0.0
     frames = {}
     previous_control = None
+    activity = Activity()
     drive_cadence = Cadence(config.max_loop_freq_hz)
     observation_cadence = Cadence(config.max_loop_freq_hz)
     started = time.monotonic()
@@ -252,6 +267,8 @@ def remote(
             drive = None
             session = CommandSession(robot, config.watchdog_timeout_ms / 1000)
         mailbox.control(session.owner, session.command_deadline)
+        action_state = (control_request, not observing or robot.actions_enabled)
+        transitioned = previous_control is None or action_state != previous_control[:2]
         if observation_cadence.due(start):
             poll_relay(relay)
             obs = robot.get_observation()
@@ -272,6 +289,14 @@ def remote(
                     "error": robot.control_error if observing else "",
                 },
             )
+            activity.record("actions", "enabled" if action_state[1] else "disabled")
+            activity.record("owner", session.owner[0] if session.owner else "none")
+            activity.record("relay", getattr(relay, "state", "offline"))
+            if observing and robot.control_error and transitioned:
+                activity.record("control", "stopped" if robot.control_error.startswith("Explicit stop") else "error")
+            elif observing and not robot.control_error and transitioned:
+                activity.last.pop("control", None)
+            telemetry["control"]["log"] = list(activity.events)
             telemetry["events"] = {
                 "enabled": bool(host.event_channel),
                 "session_id": config.events.session_id,
@@ -291,7 +316,7 @@ def remote(
             )
             telemetry["observations"] = pipeline.health()
             obs["telemetry"] = telemetry
-            if start - last_sample > 0.3:
+            if transitioned or start - last_sample > 0.3:
                 publish(robot, telemetry)
                 last_sample = start
             timestamps = {
