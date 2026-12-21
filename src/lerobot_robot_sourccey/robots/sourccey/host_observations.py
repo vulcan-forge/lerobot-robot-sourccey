@@ -112,6 +112,7 @@ class Snapshot:
     motor_fields: bool
     sampled_at: float
     host_time_ms: int
+    camera_slot: int | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class Packet:
     sampled_at: float
     raw: bytes
     status: bytes
+    lan_raw: bytes | None = None
 
 
 def serialize_snapshot(converter, snapshot, video, now):
@@ -179,7 +181,17 @@ def serialize_snapshot(converter, snapshot, video, now):
     ).encode()
     if len(raw) > MAX_PACKET_BYTES or len(status) > 131072:
         raise ValueError("Observation exceeds transport limit")
-    return Packet(snapshot.tag, snapshot.sampled_at, raw, status)
+    # The relay always gets a self-contained frame. On the opted-in LAN
+    # stream retain every joint and all sensor health, rotating just JPEGs.
+    lan_raw = None
+    if snapshot.camera_slot is not None and len(images) > 2:
+        state.ClearField("cameras")
+        state.interleaved_video = True
+        for offset in range(2):
+            name, image = images[(snapshot.camera_slot + offset) % len(images)]
+            state.cameras.add(name=name, image_data=image)
+        lan_raw = state.SerializeToString()
+    return Packet(snapshot.tag, snapshot.sampled_at, raw, status, lan_raw)
 
 
 class ObservationPipeline:
@@ -200,6 +212,7 @@ class ObservationPipeline:
         self._video_pending = self._snapshot_pending = self._result = None
         self._video = {}
         self._signatures = {}
+        self._camera_slot = 0
         self._dropped_video = self._dropped_snapshots = 0
         self._serialization_error = ""
         self._threads = [
@@ -213,7 +226,7 @@ class ObservationPipeline:
         for thread in self._threads:
             thread.start()
 
-    def submit(self, observation, timestamps, tag, *, motor_fields):
+    def submit(self, observation, timestamps, tag, *, motor_fields, joint_feedback=False):
         # Snapshot dictionaries become read-only after submission. Raw frame
         # references are immutable by provider contract; workers never change them.
         all_frames = {k: v for k, v in observation.items() if isinstance(v, np.ndarray)}
@@ -237,8 +250,11 @@ class ObservationPipeline:
             if self._snapshot_pending is not None:
                 self._dropped_snapshots += 1
             self._snapshot_pending = Snapshot(
-                values, tuple(all_frames), tag, motor_fields, now, host_time_ms
+                values, tuple(all_frames), tag, motor_fields, now, host_time_ms,
+                self._camera_slot if joint_feedback and motor_fields else None,
             )
+            if joint_feedback and motor_fields:
+                self._camera_slot += 2
             if signatures != self._signatures:
                 if self._video_pending is not None:
                     self._dropped_video += 1

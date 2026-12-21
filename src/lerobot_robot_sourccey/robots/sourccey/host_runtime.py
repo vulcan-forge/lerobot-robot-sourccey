@@ -299,7 +299,7 @@ def remote(
                 telemetry["motors"] = motors
             telemetry.update(
                 cameras=dict(robot._camera_health),
-                capabilities=robot.control_capabilities(),
+                capabilities={**robot.control_capabilities(), "joint_feedback": True},
                 host_time_ms=int(time.time() * 1000),
                 control={
                     "owner": session.owner[0] if session.owner else None,
@@ -349,12 +349,17 @@ def remote(
                 session.owner,
                 tuple(sorted(session.drivers.items())),
             )
+            priority = session.joint_feedback is True and control[1]
+            if priority:
+                control += ("joint_feedback",)
             if (
                 timestamps != frames
                 or start - last_frame >= 0.1
                 or control != previous_control
             ):
-                pipeline.submit(obs, timestamps, control, motor_fields=control[1])
+                pipeline.submit(
+                    obs, timestamps, control, motor_fields=control[1], joint_feedback=priority
+                )
                 frames, last_frame, previous_control = timestamps, start, control
             packet = pipeline.take()
             if packet is not None and packet.tag == control:
@@ -362,10 +367,13 @@ def remote(
                 sent = False
                 if host.zmq_observation_socket.poll(0, zmq.POLLOUT):
                     try:
-                        host.zmq_observation_socket.send(packet.raw, zmq.NOBLOCK)
+                        wire = packet.lan_raw if priority and packet.lan_raw else packet.raw
+                        host.zmq_observation_socket.send(wire, zmq.NOBLOCK)
                         sent = True
                     except zmq.Again:
                         pass
+                # Keep the full-stream budget so temporary savings don't
+                # inflate JPEGs or cause a traffic spike on button release.
                 pipeline.bandwidth.record(start, len(packet.raw), sent, control[1])
         hold_deadline = (
             drive.hold.until

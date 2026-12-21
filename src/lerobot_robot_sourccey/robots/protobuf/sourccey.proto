@@ -50,6 +50,9 @@ message SourcceyRobotState {
     // Optional bounded telemetry.v1 JSON (LiDAR, IMU, battery and capabilities).
     // Old clients ignore this additive field. Motor/camera fields are unchanged.
     string telemetry_json = 7;
+
+    // Only the named images were sent. See telemetry.video for per-camera health.
+    bool interleaved_video = 8;
 }
 
 // Presence-safe Sourccey robot action patch.
@@ -86,4 +89,8 @@ message SourcceyRobotAction {
     // Optional motor command deadline on the host wall clock. Zero preserves
     // existing LeRobot clients. New remote UI commands always set a short lease.
     uint64 expires_at_unix_ms = 10;
+
+    // Opt in to rotating camera subsets during a shared LAN joint lease.
+    // This is a transport hint, never a motor update_fields entry.
+    bool prefer_joint_feedback = 11;
 }

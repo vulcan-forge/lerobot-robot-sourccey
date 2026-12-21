@@ -164,6 +164,7 @@ class CommandSession:
         # Legacy streams and dedicated controllers retain exclusive ownership.
         self.shared = shared
         self.leases = {}
+        self._feedback_sides = set()
         self.last_command = self.last_motion = None
         self.command_deadline = self.motion_deadline = self.lift_deadline = None
         self._base_targets = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
@@ -190,6 +191,7 @@ class CommandSession:
         """Stop physical motion without closing action acceptance."""
         self.robot.stop_motion()
         self.leases.clear()
+        self._feedback_sides.clear()
         self._base_targets = dict.fromkeys(self._base_targets, 0.0)
         self.command_deadline = self.motion_deadline = self.lift_deadline = None
 
@@ -202,6 +204,14 @@ class CommandSession:
     @property
     def drivers(self):
         return {part: source[0] for part, (source, _) in self.leases.items()}
+
+    @property
+    def joint_feedback(self):
+        now = self.clock()
+        return any(
+            side in self._feedback_sides and now < until
+            for side, (_, until) in self.leases.items()
+        )
 
     def _expire(self, now, *, check_connection=False, connection=None):
         expired = {
@@ -219,7 +229,7 @@ class CommandSession:
         else:
             self.halt()
 
-    def _accept_shared(self, source, action, deadline, authorized):
+    def _accept_shared(self, source, action, deadline, authorized, prefer_feedback=False):
         parts = set()
         if any(key in action for key in self._base_targets):
             parts.add("base")
@@ -251,6 +261,9 @@ class CommandSession:
         self.last_command = now
         for part in parts:
             self.leases[part] = (source, until)
+            self._feedback_sides.discard(part)
+        if manual and prefer_feedback and source[0] == "lan":
+            self._feedback_sides.add(side)
         if "base" in parts:
             self._base_targets.update({k: action[k] for k in self._base_targets if k in action})
             if not any(self._base_targets.values()):
@@ -306,7 +319,9 @@ class CommandSession:
         if self.owner is not None and source != self.owner:
             return False
         if self.shared and self.owner is None and msg.expires_at_unix_ms:
-            return self._accept_shared(source, action, msg.expires_at_unix_ms, authorized)
+            return self._accept_shared(
+                source, action, msg.expires_at_unix_ms, authorized, msg.prefer_joint_feedback
+            )
         if self.leases:
             return False
         self.tick(source[1] if cloud else None)

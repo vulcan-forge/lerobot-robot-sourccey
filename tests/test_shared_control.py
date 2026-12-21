@@ -18,12 +18,33 @@ def controls():
     clock = Mock(return_value=100.0)
     session = CommandSession(robot, shared=True, clock=clock, wall_clock=clock)
 
-    def send(source, action, deadline=100300, **kwargs):
+    def send(source, action, deadline=100300, *, prefer=False, **kwargs):
         msg = robot.protobuf_converter.action_to_protobuf(action)
+        msg.prefer_joint_feedback = prefer
         msg.expires_at_unix_ms = deadline
         return session.accept(source, msg.SerializeToString(), **kwargs)
 
     return session, send, robot, clock
+
+
+def test_video_opt_in_expires_with_accepted_manual_lan_arm_lease(controls):
+    session, send, _, clock = controls
+    joint = {"left_shoulder_pan.pos": 1, "untorque_left": False}
+    assert send(LAN, {"x.vel": 1}, prefer=True)
+    assert send(WEB, {"right_wrist_roll.pos": 1, "untorque_right": False}, prefer=True)
+    assert send(LAN, joint)
+    assert not session.joint_feedback
+    assert send(LAN, joint, prefer=True)
+    assert session.joint_feedback
+    assert not send(LAN, joint, deadline=100000)
+    assert session.joint_feedback
+    assert send(LAN, joint)
+    assert not session.joint_feedback
+    assert send(LAN, joint, prefer=True)
+    clock.return_value = 100.31
+    assert not session.joint_feedback
+    session.tick("session")
+    assert not session.joint_feedback
 
 
 def test_wheel_lift_and_arm_leases_do_not_extend_each_other(controls):

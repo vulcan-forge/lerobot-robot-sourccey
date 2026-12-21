@@ -122,6 +122,36 @@ def state(packet):
     return sourccey_pb2.SourcceyRobotState.FromString(packet.raw)
 
 
+def test_joint_priority_rotates_all_five_images_and_preserves_complete_relay():
+    cameras = {str(i): np.zeros((240, 320, 3), dtype=np.uint8) for i in range(5)}
+    pipeline = ObservationPipeline()
+    try:
+        def submit(tag=0):
+            pipeline.submit({**observation(value=tag), **cameras}, {}, tag,
+                            motor_fields=True, joint_feedback=0 < tag < 4)
+
+        submit()
+        first = wait_packet(pipeline, 0, predicate=lambda p: len(state(p).cameras) == 5, submit=submit)
+        assert first.lan_raw is None
+        seen = set()
+        for i in (1, 2, 3):
+            submit(i)
+            packet = wait_packet(pipeline, i)
+            full = state(packet)
+            lan = sourccey_pb2.SourcceyRobotState.FromString(packet.lan_raw)
+            assert len(full.cameras) == 5 and not full.interleaved_video
+            assert len(lan.cameras) == 2 and lan.interleaved_video
+            assert len(packet.lan_raw) < len(packet.raw) * .55
+            assert lan.telemetry_json == full.telemetry_json
+            assert lan.left_arm_joints.shoulder_pan == i
+            seen.update(c.name for c in lan.cameras)
+        assert seen == cameras.keys()
+        submit(4)
+        assert wait_packet(pipeline, 4).lan_raw is None
+    finally:
+        pipeline.close()
+
+
 def test_blocked_jpeg_does_not_block_fresh_motor_status_and_runs_off_owner_thread():
     entered, release = threading.Event(), threading.Event()
     owner = threading.get_ident()
