@@ -230,7 +230,7 @@ class SourcceyFollower(Robot):
 
         return obs_dict
 
-    def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
+    def send_action(self, action: dict[str, Any], *, aligned_manual: bool = False) -> dict[str, Any]:
         """Command arm to move to a target joint configuration.
 
         The relative action magnitude may be clipped depending on the configuration parameter
@@ -256,7 +256,11 @@ class SourcceyFollower(Robot):
                 logger.warning("NaN values detected in goal positions. Skipping action execution.")
                 return {f"{motor}.pos": val for motor, val in present_pos.items()}
 
-            goal_pos = self._apply_runtime_safety(goal_pos, present_pos)
+            if aligned_manual and (len(goal_pos) != 1 or any(
+                key not in present_pos or not np.isfinite(present_pos[key]) for key in goal_pos
+            )):
+                return {}
+            goal_pos = self._apply_runtime_safety(goal_pos, present_pos, aligned_manual=aligned_manual)
 
             # Send goal position to the arm with error handling
             self.bus.sync_write("Goal_Position", goal_pos)
@@ -279,6 +283,7 @@ class SourcceyFollower(Robot):
         self,
         goal_pos: dict[str, float],
         present_pos: dict[str, float],
+        *, aligned_manual: bool = False,
     ) -> dict[str, float]:
         """Run the follower's runtime safety pipeline before writing goal positions."""
         # First clamp a very large target jump when configured globally.
@@ -287,7 +292,7 @@ class SourcceyFollower(Robot):
             goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
 
         # Then slow startup transitions and large remaining position changes.
-        use_step_safety = self.safety.should_use_step_safety(goal_pos, present_pos)
+        use_step_safety = self.safety.should_use_step_safety(goal_pos, present_pos, aligned_manual=aligned_manual)
         if use_step_safety:
             goal_pos = self.safety.apply_step_safety(goal_pos, present_pos)
 

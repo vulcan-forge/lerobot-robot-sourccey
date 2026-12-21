@@ -125,10 +125,12 @@ class ObservationRobot:
                 obs[name] = frame
         return obs
 
-    def send_action(self, action):
-        return (
-            self.controller.send_action(action) if self.controller is not None else {}
-        )
+    def send_action(self, action, *, manual_side=None):
+        if self.controller is None:
+            return {}
+        if manual_side is not None:
+            return self.controller.send_action(action, manual_side=manual_side)
+        return self.controller.send_action(action)
 
     def stop_motion(self):
         if self.controller is not None:

@@ -237,7 +237,15 @@ class CommandSession:
             return False
         now = self.clock()
         until = now + min(remaining, self.timeout_s)
-        if not self.robot.send_action(action):
+        # Only expiring single-joint presses from the shared observation host.
+        # Never infer direct mode from a legacy or teleoperator stream.
+        side = next(iter(parts))
+        manual = (
+            len(parts) == 1 and side in ("left", "right") and len(action) == 2
+            and action.get("untorque_" + side) is False
+        )
+        sent = self.robot.send_action(action, manual_side=side) if manual else self.robot.send_action(action)
+        if not sent:
             self.end("Robot rejected command")
         self.robot.update()
         self.last_command = now

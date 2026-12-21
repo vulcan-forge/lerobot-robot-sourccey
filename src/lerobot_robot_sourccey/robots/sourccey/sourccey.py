@@ -391,29 +391,42 @@ class Sourccey(Robot):
             print(f"Error getting observation: {e}")
             return {}
 
-    def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
+    def send_action(self, action: dict[str, Any], *, manual_side: str | None = None) -> dict[str, Any]:
         try:
             if action.get("stop_motion"):
                 self.stop_motion()
                 return {"stop_motion": True}
-            # Apply per-arm untorque flags automatically
+            if manual_side is not None:
+                if (manual_side not in ("left", "right")
+                        or len(action) != 2 or action.get("untorque_" + manual_side) is not False
+                        or not self._arm_control_ready.get(manual_side)
+                        or getattr(self.config, manual_side + "_arm_use_degrees")):
+                    return {}
+                key = next(k for k in action if k.startswith(manual_side + "_") and k.endswith(".pos"))
+                floor = 0 if key.endswith("_gripper.pos") else -100
+                if not floor <= action[key] <= 100:
+                    return {}
+            # Enabling torque first synchronizes Goal_Position to the encoders.
+            # A failed synchronization must never reach the direct write.
             action = self.apply_untorque_flags(action)
 
             left_action = {key.removeprefix("left_"): value for key, value in action.items() if key.startswith("left_")}
             right_action = {key.removeprefix("right_"): value for key, value in action.items() if key.startswith("right_")}
             base_goal_vel = {k: v for k, v in action.items() if k.endswith(".vel")}
-            base_goal_pos = {k: v for k, v in action.items() if k.endswith(".pos")}
+            base_goal_pos = {k: v for k, v in action.items() if k == "z.pos"}
 
             prefixed_send_action_left = {}
             prefixed_send_action_right = {}
 
             # Only send to followers if there are keys for that arm
             if left_action:
-                sent_left = self.left_arm.send_action(left_action)
+                sent_left = (self.left_arm.send_action(left_action, aligned_manual=True)
+                             if manual_side == "left" else self.left_arm.send_action(left_action))
             else:
                 sent_left = {}
             if right_action:
-                sent_right = self.right_arm.send_action(right_action)
+                sent_right = (self.right_arm.send_action(right_action, aligned_manual=True)
+                              if manual_side == "right" else self.right_arm.send_action(right_action))
             else:
                 sent_right = {}
 

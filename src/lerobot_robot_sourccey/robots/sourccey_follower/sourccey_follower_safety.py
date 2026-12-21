@@ -30,18 +30,27 @@ class SourcceyFollowerSafety:
         self.robot = robot
         self._action_stream_start_time: float | None = None
         self._step_safety_log_active = False
+        self._guarded_endpoint: tuple[str, float] | None = None
 
     def should_use_step_safety(
         self,
         goal_pos: dict[str, float],
         present_pos: dict[str, float],
+        *, aligned_manual: bool = False,
     ) -> bool:
         """Detect large action jumps or startup transitions that should use slow stepping."""
         now = time.monotonic()
-        if self._action_stream_start_time is None:
+        if aligned_manual:
+            # Manual time cannot consume the next teleoperator's startup window.
+            self._action_stream_start_time = None
+        elif self._action_stream_start_time is None:
             self._action_stream_start_time = now
 
-        startup_active = (now - self._action_stream_start_time) <= self.STEP_SAFETY_STARTUP_WINDOW_S
+        startup_active = self._action_stream_start_time is not None and (
+            now - self._action_stream_start_time <= self.STEP_SAFETY_STARTUP_WINDOW_S
+        )
+        previous = self._guarded_endpoint
+        self._guarded_endpoint = None
 
         large_deltas: dict[str, dict[str, float]] = {}
         for motor_name, target_pos in goal_pos.items():
@@ -50,7 +59,13 @@ class SourcceyFollowerSafety:
 
             threshold = self.STEP_SAFETY_DELTA_THRESHOLDS.get(motor_name, 15.0)
             delta = abs(float(target_pos) - float(present_pos[motor_name]))
-            if delta >= threshold:
+            # Renewals of a protected long move must not suddenly jump the
+            # remaining 119 units when they cross the threshold.
+            endpoint = (motor_name, float(target_pos))
+            guarded = aligned_manual and previous == endpoint and delta > self.STEP_SAFETY_MAX_STEPS.get(motor_name, 5.0)
+            if delta >= threshold or guarded:
+                if aligned_manual:
+                    self._guarded_endpoint = endpoint
                 large_deltas[motor_name] = {
                     "delta": round(delta, 2),
                     "threshold": threshold,
