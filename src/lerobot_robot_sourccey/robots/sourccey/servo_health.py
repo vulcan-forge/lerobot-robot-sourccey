@@ -13,6 +13,43 @@ SIDES = ("left", "right")
 MAX_AGE = 10.0
 
 
+def calibration_pose(left, right):
+    """Normalized targets for the two-arm starting jig, using saved Feetech ranges only.
+
+    The default and advanced routines home at 2047 except for shoulder lift.
+    Lift starts at the one-sided search origin (left high, right low), which
+    remains the same physical endpoint after right encoder frame translation.
+    Unrecognized/manual calibrations must not be assumed to use this pose.
+    """
+    pose = {}
+    for side, calibration in (("left", left), ("right", right)):
+        if not isinstance(calibration, dict):
+            return None
+        for index, name in enumerate(MOTORS):
+            motor = calibration.get(name)
+            if getattr(motor, "id", None) != index + (1 if side == "left" else 7):
+                return None
+            low, high = getattr(motor, "range_min", None), getattr(motor, "range_max", None)
+            if type(low) is not int or type(high) is not int or not 0 <= low < high <= 4095:
+                return None
+            inverted = name in ("shoulder_lift", "gripper")
+            if getattr(motor, "drive_mode", None) != int(inverted):
+                return None
+            if name == "wrist_roll" and (low, high) == (0, 4095):
+                return None  # manual middle-of-travel calibration
+            ticks = 2047
+            if name == "shoulder_lift":
+                ticks = high if side == "left" else low
+            if not low <= ticks <= high:
+                return None
+            fraction = (ticks - low) / (high - low)
+            if inverted:
+                fraction = 1 - fraction
+            value = 100 * fraction if name == "gripper" else 200 * fraction - 100
+            pose[f"{side}_{name}.pos"] = round(value, 4)
+    return pose
+
+
 def observation_connections(observation):
     """Reuse real controller observations without adding serial traffic."""
     return {

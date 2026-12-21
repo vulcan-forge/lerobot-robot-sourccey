@@ -30,6 +30,7 @@ from lerobot_robot_sourccey.robots.sourccey_follower.config_sourccey_follower im
 from lerobot_robot_sourccey.robots.sourccey_follower.sourccey_follower import SourcceyFollower
 from lerobot_robot_sourccey.robots.sourccey_z_actuator.sourccey_z_actuator import SourcceyZActuator, ZSensor
 from .config_sourccey import SourcceyConfig
+from .servo_health import calibration_pose
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ class Sourccey(Robot):
 
         # Track per-arm untorque state for edge detection
         self._arm_control_ready = {"left": False, "right": False}
+        self._calibration_pose = None
         self.untorque_left_prev = False
         self.untorque_right_prev = False
         self._z_hardware_available = True
@@ -183,6 +185,11 @@ class Sourccey(Robot):
                 self._arm_control_ready[side] = False
                 logger.warning("Cannot verify %s arm calibration: %s", side, exc)
         # configure() leaves both buses untorqued. Keep software state in sync.
+        self._calibration_pose = None
+        if all(self._arm_control_ready.values()) and not (
+            self.config.left_arm_use_degrees or self.config.right_arm_use_degrees
+        ):
+            self._calibration_pose = calibration_pose(self.left_arm.calibration, self.right_arm.calibration)
         self.untorque_left_prev = True
         self.untorque_right_prev = True
 
@@ -549,6 +556,7 @@ class Sourccey(Robot):
                 "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
                 "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],
                 "gripper_range": [0, 100],
+                "calibration_pose": getattr(self, "_calibration_pose", None),
                 "arms": {side: {"ready": arm.is_connected and self._arm_control_ready.get(side, False),
                                 "torque_enabled": not getattr(self, f"untorque_{side}_prev")}
                          for side, arm in (("left", self.left_arm), ("right", self.right_arm))}}

@@ -77,3 +77,32 @@ def test_invalid_or_unaligned_arm_cannot_use_direct_path(robot):
     assert not send(action)
     robot.left_arm.bus.enable_torque.assert_not_called()
     robot.left_arm.bus.sync_write.assert_not_called()
+
+
+def test_calibration_pose_follows_mirrored_homing_without_writes():
+    from lerobot_robot_sourccey.robots.sourccey.servo_health import MOTORS, calibration_pose
+
+    def fixture(first_id):
+        return {name: SimpleNamespace(id=first_id + i, range_min=900, range_max=3100,
+                                      drive_mode=int(name in ("gripper", "shoulder_lift")))
+                for i, name in enumerate(MOTORS)}
+
+    left, right = fixture(1), fixture(7)
+    left["shoulder_lift"].range_max = 3800
+    right["shoulder_lift"].range_min = 173
+    right["shoulder_lift"].range_max = 3921
+    left["gripper"].range_min, left["gripper"].range_max = 2017, 3572
+    right["gripper"].range_min, right["gripper"].range_max = 533, 2077
+    pose = calibration_pose(left, right)
+    assert len(pose) == 12
+    assert pose["left_shoulder_lift.pos"] == -100
+    assert pose["right_shoulder_lift.pos"] == 100
+    assert pose["left_shoulder_pan.pos"] == pytest.approx(4.2727)
+    assert pose["left_gripper.pos"] == pytest.approx(98.0707)
+    assert pose["right_gripper.pos"] == pytest.approx(1.943, abs=.001)
+    assert right["shoulder_lift"].range_min == 173
+    assert calibration_pose(left, {}) is None
+    right["wrist_roll"].range_min, right["wrist_roll"].range_max = 0, 4095
+    assert calibration_pose(left, right) is None
+    left["gripper"].range_min = 3572
+    assert calibration_pose(left, fixture(7)) is None
