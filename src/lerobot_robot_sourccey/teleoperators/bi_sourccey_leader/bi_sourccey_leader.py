@@ -90,9 +90,9 @@ class BiSourcceyLeader(Teleoperator):
         """
         calibration_errors: list[tuple[str, BaseException]] = []
 
-        def run_arm_calibration(arm_name: str, arm_obj, **kwargs) -> None:
+        def run_arm_calibration(arm_name: str, arm_obj) -> None:
             try:
-                arm_obj.auto_calibrate(**kwargs)
+                arm_obj.auto_calibrate(full_reset=full_reset)
             except BaseException as exc:
                 logger.exception("Auto-calibration failed for %s leader arm", arm_name)
                 calibration_errors.append((arm_name, exc))
@@ -101,12 +101,10 @@ class BiSourcceyLeader(Teleoperator):
         left_thread = threading.Thread(
             target=run_arm_calibration,
             args=("left", self.left_arm),
-            kwargs={"reverse": False},
         )
         right_thread = threading.Thread(
             target=run_arm_calibration,
             args=("right", self.right_arm),
-            kwargs={"reverse": True},
         )
 
         # Start both threads

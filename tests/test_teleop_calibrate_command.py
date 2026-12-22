@@ -56,7 +56,7 @@ def test_both_arms_use_bimanual_auto_calibration(monkeypatch) -> None:
     ]
 
 
-def test_right_arm_uses_right_port_and_reversed_defaults(monkeypatch) -> None:
+def test_right_arm_uses_right_port_and_configured_orientation(monkeypatch) -> None:
     FakeSingleTeleoperator.instances.clear()
     monkeypatch.setattr(calibrate_command, "SourcceyLeader", FakeSingleTeleoperator)
 
@@ -68,7 +68,7 @@ def test_right_arm_uses_right_port_and_reversed_defaults(monkeypatch) -> None:
     assert teleoperator.config.orientation == "right"
     assert teleoperator.calls == [
         ("connect", False),
-        ("auto_calibrate", {"reverse": True}),
+        ("auto_calibrate", {}),
         ("disconnect",),
     ]
 

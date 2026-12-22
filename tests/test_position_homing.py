@@ -141,22 +141,22 @@ JOINTS = (
 
 
 @pytest.mark.parametrize(
-    "reverse,expected",
+    "is_right,expected",
     [
         (False, (-1544, 460, -112, 2012, -1996, 1382)),
         (True, (1528, -379, 173, 1924, 2022, -1329)),
     ],
 )
-def test_leader_uses_package_homing_with_unchanged_targets(reverse, expected):
+def test_leader_uses_package_homing_with_unchanged_targets(is_right, expected):
     bus = PublicMotorsBus(
         {
             name: SimpleNamespace(id=i + 1, model="sts3215")
             for i, name in enumerate(JOINTS)
         }
     )
-    calibrator = SourcceyLeaderCalibrator(SimpleNamespace(bus=bus))
+    calibrator = SourcceyLeaderCalibrator(SimpleNamespace(bus=bus, config=SimpleNamespace(orientation="right" if is_right else "left")))
 
-    offsets = calibrator._initialize_calibration(reverse)
+    offsets = calibrator._initialize_calibration()
 
     assert offsets == dict(zip(JOINTS, expected, strict=True))
     assert bus.calls[:2] == [
@@ -166,8 +166,8 @@ def test_leader_uses_package_homing_with_unchanged_targets(reverse, expected):
     assert offsets == bus.offsets
 
 
-@pytest.mark.parametrize("reverse,expected", [(False, 296), (True, -296)])
-def test_follower_keeps_half_turn_homing_and_custom_shoulder_target(reverse, expected):
+@pytest.mark.parametrize("is_right,expected", [(False, 296), (True, -296)])
+def test_follower_keeps_half_turn_homing_and_custom_shoulder_target(is_right, expected):
     bus = PublicMotorsBus(
         {
             name: SimpleNamespace(id=i + 1, model="sts3215")
@@ -175,10 +175,10 @@ def test_follower_keeps_half_turn_homing_and_custom_shoulder_target(reverse, exp
         }
     )
     calibrator = SourcceyFollowerCalibrator(
-        SimpleNamespace(bus=bus, config=SimpleNamespace(orientation="left"))
+        SimpleNamespace(bus=bus, config=SimpleNamespace(orientation="right" if is_right else "left", protect_right_shoulder_encoder_seam=False))
     )
 
-    offsets = calibrator._initialize_calibration(reverse)
+    offsets = calibrator._initialize_calibration()
 
     assert bus.calls == [
         ("disable_torque",),
@@ -193,11 +193,11 @@ def test_follower_keeps_half_turn_homing_and_custom_shoulder_target(reverse, exp
     }
 
 
-def simulated_arm(reverse):
+def simulated_arm(is_right):
     bus = PublicMotorsBus(
         {
             name: SimpleNamespace(
-                id=i + (7 if reverse else 1),
+                id=i + (7 if is_right else 1),
                 model="sts3250"
                 if name in ("shoulder_lift", "elbow_flex")
                 else "sts3215",
@@ -209,16 +209,13 @@ def simulated_arm(reverse):
     bus.write_calibration = Mock()
     arm = SimpleNamespace(
         bus=bus,
-        config=SimpleNamespace(orientation="right" if reverse else "left"),
+        config=SimpleNamespace(orientation="right" if is_right else "left"),
         is_calibrated=True,
         id="test",
         calibration_fpath="unused",
         _save_calibration=Mock(),
     )
     arm.calibrator = SourcceyFollowerCalibrator(arm)
-    arm.calibrator._load_default_calibration = (
-        arm.calibrator._create_default_calibration
-    )
     arm.calibrator._detect_mechanical_limits = Mock(
         return_value={
             "min": dict.fromkeys(JOINTS, 150),
@@ -228,24 +225,25 @@ def simulated_arm(reverse):
     return arm
 
 
-@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("is_right", [False, True])
 @pytest.mark.parametrize("full_reset", [False, True])
-def test_follower_calibration_paths_without_fork_methods(reverse, full_reset):
-    arm = simulated_arm(reverse)
-    SourcceyFollower.auto_calibrate(arm, reverse=reverse, full_reset=full_reset)
+def test_follower_calibration_paths_without_fork_methods(is_right, full_reset):
+    arm = simulated_arm(is_right)
+    SourcceyFollower.auto_calibrate(arm, full_reset=full_reset)
     assert set(arm.calibration) == set(JOINTS)
     shoulder = arm.calibration["shoulder_lift"]
-    assert shoulder.id == (8 if reverse else 2)
+    assert shoulder.id == (8 if is_right else 2)
+    assert shoulder.drive_mode == int(not is_right)
     arm.bus.write_calibration.assert_called_once_with(arm.calibration)
     arm._save_calibration.assert_called_once_with()
     if full_reset:
-        arm.calibrator._detect_mechanical_limits.assert_called_once_with(reverse)
+        arm.calibrator._detect_mechanical_limits.assert_called_once_with()
         low, high = 150, 3900
     else:
         arm.calibrator._detect_mechanical_limits.assert_not_called()
-        expected = arm.calibrator._create_default_calibration(reverse)["shoulder_lift"]
+        expected = arm.calibrator._load_default_calibration()["shoulder_lift"]
         low, high = expected["range_min"], expected["range_max"]
-    if reverse:
+    if is_right:
         assert 0 < shoulder.range_min < shoulder.range_max < 4095
         assert shoulder.range_max - shoulder.range_min == high - low
         assert (shoulder.range_min + shoulder.homing_offset) % 4096 == (

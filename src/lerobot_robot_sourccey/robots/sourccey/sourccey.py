@@ -277,9 +277,9 @@ class Sourccey(Robot):
 
             calibration_errors: list[tuple[str, BaseException]] = []
 
-            def run_arm_calibration(arm_name: str, arm_obj, **kwargs) -> None:
+            def run_arm_calibration(arm_name: str, arm_obj) -> None:
                 try:
-                    arm_obj.auto_calibrate(**kwargs)
+                    arm_obj.auto_calibrate(full_reset=full_reset)
                 except BaseException as exc:
                     logger.exception("Auto-calibration failed for %s arm", arm_name)
                     calibration_errors.append((arm_name, exc))
@@ -288,12 +288,10 @@ class Sourccey(Robot):
             left_thread = threading.Thread(
                 target=run_arm_calibration,
                 args=("left", self.left_arm),
-                kwargs={"reverse": False, "full_reset": full_reset},
             )
             right_thread = threading.Thread(
                 target=run_arm_calibration,
                 args=("right", self.right_arm),
-                kwargs={"reverse": True, "full_reset": full_reset},
             )
 
             # Start left arm immediately
@@ -315,9 +313,9 @@ class Sourccey(Robot):
                 raise RuntimeError(message) from calibration_errors[0][1]
 
         elif arm == "left":
-            self.left_arm.auto_calibrate(reverse=False, full_reset=full_reset)
+            self.left_arm.auto_calibrate(full_reset=full_reset)
         elif arm == "right":
-            self.right_arm.auto_calibrate(reverse=True, full_reset=full_reset)
+            self.right_arm.auto_calibrate(full_reset=full_reset)
         else:
             raise ValueError("arm must be one of: None, 'left', 'right'")
 

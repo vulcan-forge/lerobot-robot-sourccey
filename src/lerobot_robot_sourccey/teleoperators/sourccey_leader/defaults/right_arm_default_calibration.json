@@ -8,7 +8,7 @@
     },
     "shoulder_lift": {
         "id": 8,
-        "drive_mode": 0,
+        "drive_mode": 1,
         "homing_offset": 1520,
         "range_min": 434,
         "range_max": 3443
@@ -31,14 +31,14 @@
         "id": 11,
         "drive_mode": 0,
         "homing_offset": -516,
-        "range_min": 0,
-        "range_max": 4095
+        "range_min": 768,
+        "range_max": 3328
     },
     "gripper": {
         "id": 12,
         "drive_mode": 0,
         "homing_offset": -2009,
-        "range_min": 1470,
-        "range_max": 2220
+        "range_min": 1471,
+        "range_max": 2986
     }
 }

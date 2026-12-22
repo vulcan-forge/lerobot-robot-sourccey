@@ -20,7 +20,7 @@ from lerobot_robot_sourccey.robots.sourccey_follower.sourccey_follower_calibrato
 
 def calibration(offset=791, low=295, high=4037):
     return MotorCalibration(
-        id=8, drive_mode=1, homing_offset=offset, range_min=low, range_max=high
+        id=8, drive_mode=0, homing_offset=offset, range_min=low, range_max=high
     )
 
 
@@ -124,7 +124,7 @@ def test_both_auto_paths_write_and_save_automatically_centered_calibration(
     )
 
     result = (
-        calibrator.auto_calibrate(True) if full else calibrator.default_calibrate(True)
+        calibrator.auto_calibrate() if full else calibrator.default_calibrate()
     )
 
     assert result["shoulder_lift"] == calibration(910, 176, 3918)
@@ -144,7 +144,9 @@ def test_left_arm_calibration_is_unchanged(tmp_path):
             {"shoulder_lift": 4037},
         )
     )
-    assert result["shoulder_lift"] == calibration()
+    expected = calibration()
+    expected.drive_mode = 1
+    assert result["shoulder_lift"] == expected
 
 
 def test_explicit_opt_out_leaves_right_shoulder_unchanged(tmp_path):
@@ -186,7 +188,7 @@ def test_failed_frame_selection_does_not_save_bad_calibration(tmp_path):
         return_value={"shoulder_lift": {"range_min": 0, "range_max": 4095}}
     )
     with pytest.raises(ValueError, match="encoder frame"):
-        calibrator.default_calibrate(True)
+        calibrator.default_calibrate()
     robot._save_calibration.assert_not_called()
     robot.bus.write_calibration.assert_not_called()
 
@@ -197,5 +199,5 @@ def test_torque_release_must_succeed_before_referencing(tmp_path):
     robot.bus.set_half_turn_homings = Mock()
     calibrator = SourcceyFollowerCalibrator(robot)
     with pytest.raises(RuntimeError):
-        calibrator._initialize_calibration(True)
+        calibrator._initialize_calibration()
     robot.bus.set_half_turn_homings.assert_not_called()

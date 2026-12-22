@@ -1,14 +1,16 @@
 # Remote control and telemetry
 
-Sourccey 0.2.11 keeps the existing LeRobot ports: **5555** accepts presence-safe
+Sourccey 0.3.0 uses the LeRobot ports. **5555** accepts presence-safe
 Protobuf motor patches, **5556** sends Protobuf observations, and **5557** is the
 independent bidirectional ZeroMQ DEALER/ROUTER event channel. No 5558/5559 service
 is needed. A connection alone never requests movement or audio playback.
 
 ## Motion
 
-Protocol version 1 and the existing motor field numbers remain unchanged. Two
-additive action fields support remote manual control:
+Protocol 2 requires matching clients and hosts. For normalized shoulder lifts,
+−100 is down and +100 is up on both sides. Use the same sign for observations
+and targets. Only run policies trained in these coordinates. Two action fields
+support remote manual control.
 
 - `stop_motion` (field 9), applied only when named in `update_fields`, stops base
   output, stops the lift position-controller thread, and loads current positions

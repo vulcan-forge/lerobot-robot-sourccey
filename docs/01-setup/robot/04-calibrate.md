@@ -1,5 +1,17 @@
 # Calibrate Sourccey
 
+## Shoulder coordinates
+
+Both normalized shoulder lifts use −100 at the calibrated lower endpoint
+and +100 at the upper endpoint. Positive deltas raise either arm. Zero is
+mid-travel, not a rest command. Offsets and mechanical limits stay in raw ticks.
+The arm orientation selects homing, search direction, and Feetech normalization.
+Do not recalibrate hardware just to change the coordinate convention.
+
+Use protocol 2 throughout the robot and workstation. Replace both together.
+Use only poses, datasets and policies recorded for these shoulder coordinates.
+There is no automatic conversion. Keep actions disabled during installation.
+
 Run calibration on the robot computer with `sourccey-host` stopped. Soft
 auto-calibration applies the packaged arm ranges and saves the current Z sensor
 limits without moving Z:

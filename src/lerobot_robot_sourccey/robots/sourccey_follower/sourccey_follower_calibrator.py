@@ -24,6 +24,7 @@ from lerobot.motors.feetech.feetech import OperatingMode
 from lerobot.motors.motors_bus import MotorCalibration
 
 from lerobot_robot_sourccey.motors.homing import set_position_homings
+from lerobot_robot_sourccey.motors.shoulder import shoulder_mode
 from lerobot_robot_sourccey.robots.sourccey_follower.shoulder_calibration_frame import (
     center_right_shoulder_frame,
 )
@@ -40,8 +41,10 @@ class SourcceyFollowerCalibrator:
 
     def __init__(self, robot):
         self.robot = robot
+        self.is_right = robot.config.orientation == "right"
+        self.lift_mode = shoulder_mode(robot.config.orientation, leader=False)
         self.checkpoint = lambda stage: None
-        self.protect_shoulder_encoder_seam = self.robot.config.orientation == "right" and getattr(
+        self.protect_shoulder_encoder_seam = self.is_right and getattr(
             self.robot.config, "protect_right_shoulder_encoder_seam", True
         )
         if self.protect_shoulder_encoder_seam:
@@ -49,17 +52,17 @@ class SourcceyFollowerCalibrator:
             if shoulder is None or shoulder.id != 8 or shoulder.model != "sts3250":
                 raise ValueError("Right shoulder frame selection requires the STS3250 motor ID 8")
 
-    def default_calibrate(self, reverse: bool = False) -> Dict[str, MotorCalibration]:
+    def default_calibrate(self) -> Dict[str, MotorCalibration]:
         """Perform default calibration."""
 
         min_ranges = {}
         max_ranges = {}
-        default_calibration = self._load_default_calibration(reverse)
+        default_calibration = self._load_default_calibration()
         for motor in self.robot.bus.motors:
             min_ranges[motor] = default_calibration[motor]["range_min"]
             max_ranges[motor] = default_calibration[motor]["range_max"]
 
-        homing_offsets = self._initialize_calibration(reverse)
+        homing_offsets = self._initialize_calibration()
         self.robot.calibration = self._finalize_calibration(
             self._create_calibration_dict(
                 homing_offsets,
@@ -109,7 +112,7 @@ class SourcceyFollowerCalibrator:
         print("Calibration saved to", self.robot.calibration_fpath)
         return self.robot.calibration
 
-    def auto_calibrate(self, reverse: bool = False) -> Dict[str, MotorCalibration]:
+    def auto_calibrate(self) -> Dict[str, MotorCalibration]:
         """Automatically calibrate the robot using current monitoring to detect mechanical limits.
 
         This method performs automatic calibration by:
@@ -124,20 +127,20 @@ class SourcceyFollowerCalibrator:
         logger.info(f"Starting automatic calibration of robot {self.robot.id}")
         if not self.robot.is_calibrated:
             logger.info("Performing preliminary default calibration...")
-            self.default_calibrate(reverse)
+            self.default_calibrate()
 
         # Set all motors to half turn homings except shoulder_lift
         logger.warning("WARNING: Robot will move to detect mechanical limits. Ensure clear workspace!")
 
         # Step 1: Adjust calibration so current positions become desired logical positions
         logger.info("Adjusting calibration to align current positions with desired logical positions...")
-        homing_offsets = self._initialize_calibration(reverse)
+        homing_offsets = self._initialize_calibration()
 
         # Step 2: Detect actual mechanical limits using current monitoring
         # Note: Torque will be enabled during limit detection
         logger.info("Detecting mechanical limits using current monitoring...")
         try:
-            detected_ranges = self._detect_mechanical_limits(reverse)
+            detected_ranges = self._detect_mechanical_limits()
         finally:
             self.robot.bus.disable_torque()
 
@@ -167,12 +170,12 @@ class SourcceyFollowerCalibrator:
     ) -> Dict[str, MotorCalibration]:
         calibration = {}
         for motor, m in self.robot.bus.motors.items():
-            drive_mode = 1 if (motor == "shoulder_lift" or motor == "gripper") else 0
+            drive_mode = self.lift_mode if motor == "shoulder_lift" else int(motor == "gripper")
 
             range_min = range_mins[motor]
             range_max = range_maxes[motor]
             if motor == "gripper" and gripper_range_extension > 0:
-                if self.robot.config.orientation == "right":
+                if self.is_right:
                     range_max += gripper_range_extension
                 else:
                     range_min -= gripper_range_extension
@@ -207,7 +210,7 @@ class SourcceyFollowerCalibrator:
         )
         return finalized
 
-    def _initialize_calibration(self, reverse: bool = False) -> Dict[str, int]:
+    def _initialize_calibration(self) -> Dict[str, int]:
         """Initialize the calibration of the robot."""
         # Changing homing references while energized can command sudden motion.
         # Failure to release torque must abort before any calibration write.
@@ -217,147 +220,19 @@ class SourcceyFollowerCalibrator:
         homing_offsets = self.robot.bus.set_half_turn_homings()
         self.checkpoint("Homing")
         shoulder_lift_homing_offset = set_position_homings(
-            self.robot.bus, {"shoulder_lift": 296 if reverse else 3800}
+            self.robot.bus, {"shoulder_lift": 296 if self.is_right else 3800}
         )
         homing_offsets["shoulder_lift"] = shoulder_lift_homing_offset["shoulder_lift"]
         return homing_offsets
 
-    def _load_default_calibration(self, reverse: bool = False) -> Dict[str, Any]:
-        """Load default calibration from file."""
-        # Get the directory of the current file
-        current_dir = Path(__file__).parent
-        # Navigate to the sourccey defaults directory where the calibration files are located
-        calibration_dir = current_dir.parent / "sourccey" / "defaults"
+    def _load_default_calibration(self) -> Dict[str, Any]:
+        """Use only the packaged ranges. Never synthesize or overwrite missing limits."""
+        directory = Path(__file__).parent.parent / "sourccey" / "defaults"
+        side = "right" if self.is_right else "left"
+        with (directory / f"{side}_arm_default_calibration.json").open(encoding="utf-8") as stream:
+            return json.load(stream)
 
-        if reverse:
-            calibration_file = calibration_dir / "right_arm_default_calibration.json"
-        else:
-            calibration_file = calibration_dir / "left_arm_default_calibration.json"
-
-        # Create the calibration directory if it doesn't exist
-        calibration_dir.mkdir(parents=True, exist_ok=True)
-
-        default_calibration = self._create_default_calibration(reverse)
-
-        # If the calibration file doesn't exist, create it with default values
-        if not calibration_file.exists():
-            logger.info(f"Calibration file {calibration_file} not found. Creating default calibration...")
-            with open(calibration_file, "w") as f:
-                json.dump(default_calibration, f, indent=4)
-            logger.info(f"Created default calibration file: {calibration_file}")
-            return default_calibration
-
-        try:
-            with open(calibration_file, "r") as f:
-                calibration_data = f.read().strip()
-            if not calibration_data:
-                raise ValueError("Calibration file is empty")
-            return json.loads(calibration_data)
-        except (json.JSONDecodeError, OSError, ValueError) as e:
-            logger.warning(
-                f"Default calibration file {calibration_file} is invalid ({e}). "
-                "Recreating it from built-in defaults."
-            )
-            with open(calibration_file, "w") as f:
-                json.dump(default_calibration, f, indent=4)
-            return default_calibration
-
-    def _create_default_calibration(self, reverse: bool = False) -> Dict[str, Any]:
-        """Create default calibration data for the robot."""
-        if not reverse:
-            # Left arm calibration (IDs 1-6)
-            return {
-                "shoulder_pan": {
-                    "id": 1,
-                    "drive_mode": 0,
-                    "homing_offset": 2035,
-                    "range_min": 970,
-                    "range_max": 3095
-                },
-                "shoulder_lift": {
-                    "id": 2,
-                    "drive_mode": 1,
-                    "homing_offset": 660,
-                    "range_min": 0,
-                    "range_max": 3800
-                },
-                "elbow_flex": {
-                    "id": 3,
-                    "drive_mode": 0,
-                    "homing_offset": -1515,
-                    "range_min": 200,
-                    "range_max": 3800
-                },
-                "wrist_flex": {
-                    "id": 4,
-                    "drive_mode": 0,
-                    "homing_offset": -1100,
-                    "range_min": 850,
-                    "range_max": 3350
-                },
-                "wrist_roll": {
-                    "id": 5,
-                    "drive_mode": 0,
-                    "homing_offset": 975,
-                    "range_min": 0,
-                    "range_max": 4095
-                },
-                "gripper": {
-                    "id": 6,
-                    "drive_mode": 0,
-                    "homing_offset": 1640,
-                    "range_min": 425,
-                    "range_max": 2150
-                }
-            }
-        else:
-            # Right arm calibration (IDs 7-12)
-            return {
-                "shoulder_pan": {
-                    "id": 7,
-                    "drive_mode": 0,
-                    "homing_offset": 2000,
-                    "range_min": 925,
-                    "range_max": 3050
-                },
-                "shoulder_lift": {
-                    "id": 8,
-                    "drive_mode": 1,
-                    "homing_offset": 1645,
-                    "range_min": 296,
-                    "range_max": 4095
-                },
-                "elbow_flex": {
-                    "id": 9,
-                    "drive_mode": 0,
-                    "homing_offset": 20,
-                    "range_min": 275,
-                    "range_max": 3850
-                },
-                "wrist_flex": {
-                    "id": 10,
-                    "drive_mode": 0,
-                    "homing_offset": 1960,
-                    "range_min": 770,
-                    "range_max": 3350
-                },
-                "wrist_roll": {
-                    "id": 11,
-                    "drive_mode": 0,
-                    "homing_offset": 1025,
-                    "range_min": 75,
-                    "range_max": 4020
-                },
-                "gripper": {
-                    "id": 12,
-                    "drive_mode": 1,
-                    "homing_offset": 515,
-                    "range_min": 425,
-                    "range_max": 2047
-                }
-            }
-
-    def _detect_mechanical_limits(self, reverse: bool = False) -> Dict[str, Dict[str, float]]:
+    def _detect_mechanical_limits(self) -> Dict[str, Dict[str, float]]:
         """Detect the mechanical limits of the robot using current monitoring.
 
         This function moves each motor incrementally while monitoring current draw.
@@ -365,7 +240,7 @@ class SourcceyFollowerCalibrator:
         the limit has been reached.
 
         Search ranges:
-        - shoulder_lift: 4096 steps in negative direction only, double step size and current threshold
+        - shoulder_lift: one direction determined by mounting, double step size and current threshold
         - All other motors: 2048 steps in both positive and negative directions
 
         Returns:
@@ -381,7 +256,7 @@ class SourcceyFollowerCalibrator:
         # Get current positions as starting points
         start_positions = self.robot.bus.sync_read("Present_Position", normalize=False)
         reset_positions = start_positions.copy()
-        reset_positions['shoulder_lift'] = 1792 if reverse else 2304 # Manually set shoulder_lift to half way position
+        reset_positions['shoulder_lift'] = 1792 if self.is_right else 2304 # Manually set shoulder_lift to half way position
 
         # Initialize results dictionary
         detected_ranges = {}
@@ -391,15 +266,15 @@ class SourcceyFollowerCalibrator:
         settle_time = 0.1
 
         # Motor-specific configuration
-        is_left_arm = (self.robot.config.orientation == "left")
+        is_left_arm = (not self.is_right)
 
         motor_configs = {
             "shoulder_lift": {
                 "search_range": 3800,
                 "search_step": base_step_size * 2,
                 "max_current": self.robot.config.max_current_calibration_threshold * 5,
-                "search_positive": reverse,
-                "search_negative": not reverse
+                "search_positive": self.is_right,
+                "search_negative": not self.is_right
             },
             "wrist_flex": {
                 "search_range": 1280,
@@ -452,8 +327,8 @@ class SourcceyFollowerCalibrator:
             min_pos = start_pos
             max_pos = start_pos
 
-            # Determine search order based on reversed flag
-            if reverse:
+            # Determine search order for this mounting
+            if self.is_right:
                 search_order = [("negative", config["search_negative"]), ("positive", config["search_positive"])]
             else:
                 search_order = [("positive", config["search_positive"]), ("negative", config["search_negative"])]

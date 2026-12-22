@@ -76,10 +76,7 @@ def run_calibration(args: argparse.Namespace) -> None:
     try:
         connect_attempted = True
         teleoperator.connect(calibrate=False)
-        if args.arm == "both":
-            teleoperator.auto_calibrate()
-        else:
-            teleoperator.auto_calibrate(reverse=args.arm == "right")
+        teleoperator.auto_calibrate()
     finally:
         if connect_attempted:
             try:

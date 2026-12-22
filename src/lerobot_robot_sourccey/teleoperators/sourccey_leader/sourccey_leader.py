@@ -18,6 +18,7 @@ import json
 import time
 from pathlib import Path
 
+from lerobot_robot_sourccey.motors.shoulder import configure_shoulder, shoulder_mode
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.motors import Motor, MotorCalibration, MotorNormMode
 from lerobot.motors.feetech import (
@@ -43,6 +44,7 @@ class SourcceyLeader(Teleoperator):
     def __init__(self, config: SourcceyLeaderConfig):
         super().__init__(config)
         self.config = config
+        configure_shoulder(self.calibration, config.orientation, leader=True)
 
         motor_ids = [1, 2, 3, 4, 5, 6]
         if self.config.orientation == "right":
@@ -174,7 +176,7 @@ class SourcceyLeader(Teleoperator):
         for motor, m in self.bus.motors.items():
             self.calibration[motor] = MotorCalibration(
                 id=m.id,
-                drive_mode=0,
+                drive_mode=shoulder_mode(self.config.orientation, leader=True) if motor == "shoulder_lift" else 0,
                 homing_offset=homing_offsets[motor],
                 range_min=range_mins[motor],
                 range_max=range_maxes[motor],
@@ -184,9 +186,9 @@ class SourcceyLeader(Teleoperator):
         self._save_calibration()
         print(f"Calibration saved to {self.calibration_fpath}")
 
-    def auto_calibrate(self, reverse: bool = False, full_reset: bool = False) -> None:
+    def auto_calibrate(self, *, full_reset: bool = False) -> None:
         """Perform automatic calibration."""
-        self.calibration = self.calibrator.default_calibrate(reverse=reverse)
+        self.calibration = self.calibrator.default_calibrate()
 
     def configure(self) -> None:
         self.bus.disable_torque()

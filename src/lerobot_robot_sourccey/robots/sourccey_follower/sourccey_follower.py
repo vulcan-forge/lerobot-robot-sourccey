@@ -19,6 +19,7 @@ from typing import Any
 import logging
 
 import numpy as np
+from lerobot_robot_sourccey.motors.shoulder import configure_shoulder
 from lerobot.cameras.utils import make_cameras_from_configs
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.motors.feetech.feetech import FeetechMotorsBus, OperatingMode
@@ -38,6 +39,7 @@ class SourcceyFollower(Robot):
     def __init__(self, config: SourcceyFollowerConfig):
         super().__init__(config)
         self.config = config
+        configure_shoulder(self.calibration, config.orientation, leader=False)
         norm_mode_body = MotorNormMode.DEGREES if config.use_degrees else MotorNormMode.RANGE_M100_100
 
         motor_ids = [1, 2, 3, 4, 5, 6]
@@ -152,12 +154,12 @@ class SourcceyFollower(Robot):
         """Perform manual calibration."""
         self.calibration = self.calibrator.manual_calibrate()
 
-    def auto_calibrate(self, reverse: bool = False, full_reset: bool = False) -> None:
+    def auto_calibrate(self, *, full_reset: bool = False) -> None:
         """Perform automatic calibration."""
         if full_reset:
-            self.calibration = self.calibrator.auto_calibrate(reverse=reverse)
+            self.calibration = self.calibrator.auto_calibrate()
         else:
-            self.calibration = self.calibrator.default_calibrate(reverse=reverse)
+            self.calibration = self.calibrator.default_calibrate()
 
     def configure(self) -> None:
         self.bus.disable_torque()
