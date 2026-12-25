@@ -8,7 +8,13 @@ mid-travel, not a rest command. Offsets and mechanical limits stay in raw ticks.
 The arm orientation selects homing, search direction, and Feetech normalization.
 Do not recalibrate hardware just to change the coordinate convention.
 
-Use protocol 2 throughout the robot and workstation. Replace both together.
+Both grippers use 0 closed and 100 open. The starting jig corresponds to the
+original homing tick inside each measured range. It need not be exactly zero.
+Protocol 2 left-gripper targets and datasets use the opposite direction.
+Do not replay them without converting the left gripper in actions and observations
+to `100 - old_value` and checking the resulting poses.
+
+Use protocol 3 throughout the robot and workstation. Replace both together.
 Use only poses, datasets and policies recorded for these shoulder coordinates.
 There is no automatic conversion. Keep actions disabled during installation.
 

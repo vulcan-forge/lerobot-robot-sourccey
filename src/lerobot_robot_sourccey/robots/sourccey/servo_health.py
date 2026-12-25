@@ -4,6 +4,7 @@ Never construct a follower/controller: their connect/disconnect paths write
 configuration and torque. No probe may overlap the action controller's ports.
 """
 
+from lerobot_robot_sourccey.motors.gripper import gripper_mode
 from lerobot_robot_sourccey.motors.shoulder import shoulder_mode
 
 import math
@@ -34,7 +35,9 @@ def calibration_pose(left, right):
             low, high = getattr(motor, "range_min", None), getattr(motor, "range_max", None)
             if type(low) is not int or type(high) is not int or not 0 <= low < high <= 4095:
                 return None
-            inverted = name == "gripper" or (name == "shoulder_lift" and shoulder_mode(side, leader=False))
+            inverted = (name == "gripper" and gripper_mode(side, leader=False)) or (
+                name == "shoulder_lift" and shoulder_mode(side, leader=False)
+            )
             if getattr(motor, "drive_mode", None) != int(inverted):
                 return None
             if name == "wrist_roll" and (low, high) == (0, 4095):

@@ -554,6 +554,7 @@ class Sourccey(Robot):
                 "lift_ready": bool(self._z_hardware_available and self.z_actuator.use_z_actuator),
                 "joint_units": "degrees" if (self.config.left_arm_use_degrees or self.config.right_arm_use_degrees) else "normalized", "joint_range": [-100, 100],
                 "gripper_range": [0, 100],
+                "gripper_positive": "open",
                 "calibration_pose": getattr(self, "_calibration_pose", None),
                 "arms": {side: {"ready": arm.is_connected and self._arm_control_ready.get(side, False),
                                 "torque_enabled": not getattr(self, f"untorque_{side}_prev")}

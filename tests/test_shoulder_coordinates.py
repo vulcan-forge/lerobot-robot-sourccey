@@ -41,7 +41,7 @@ def test_shoulder_roundtrip_without_hardware(tmp_path, side, leader, down, up):
 
 def test_mismatched_shoulder_action_rejected():
     converter = SourcceyProtobuf()
-    assert PROTOCOL_VERSION == 2
+    assert PROTOCOL_VERSION == 3
     msg = converter.action_to_protobuf({"right_shoulder_lift.pos": -97.0})
     assert converter.protobuf_to_action(msg) == {"right_shoulder_lift.pos": -97.0}
     msg.protocol_version = 1

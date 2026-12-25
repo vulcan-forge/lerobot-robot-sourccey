@@ -84,7 +84,7 @@ def test_calibration_pose_follows_mirrored_homing_without_writes():
 
     def fixture(first_id):
         return {name: SimpleNamespace(id=first_id + i, range_min=900, range_max=3100,
-                                      drive_mode=int(name == "gripper" or (first_id == 1 and name == "shoulder_lift")))
+                                      drive_mode=int((name == "gripper" and first_id == 7) or (first_id == 1 and name == "shoulder_lift")))
                 for i, name in enumerate(MOTORS)}
 
     left, right = fixture(1), fixture(7)
@@ -98,7 +98,7 @@ def test_calibration_pose_follows_mirrored_homing_without_writes():
     assert pose["left_shoulder_lift.pos"] == -100
     assert pose["right_shoulder_lift.pos"] == -100
     assert pose["left_shoulder_pan.pos"] == pytest.approx(4.2727)
-    assert pose["left_gripper.pos"] == pytest.approx(98.0707)
+    assert pose["left_gripper.pos"] == pytest.approx(1.9293)
     assert pose["right_gripper.pos"] == pytest.approx(1.943, abs=.001)
     assert right["shoulder_lift"].range_min == 173
     assert calibration_pose(left, {}) is None

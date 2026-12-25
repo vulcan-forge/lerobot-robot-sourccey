@@ -21,6 +21,7 @@ from typing import Any, Dict
 from lerobot.motors.motors_bus import MotorCalibration
 
 from lerobot_robot_sourccey.motors.homing import set_position_homings
+from lerobot_robot_sourccey.motors.gripper import gripper_mode
 from lerobot_robot_sourccey.motors.shoulder import shoulder_mode
 
 
@@ -90,6 +91,8 @@ class SourcceyLeaderCalibrator:
         calibration = {}
         for motor, m in self.teleop.bus.motors.items():
             drive_mode = self.lift_mode if motor == "shoulder_lift" else 0
+            if motor == "gripper":
+                drive_mode = gripper_mode("right" if self.is_right else "left", leader=True)
 
             range_min = range_mins[motor]
             range_max = range_maxes[motor]

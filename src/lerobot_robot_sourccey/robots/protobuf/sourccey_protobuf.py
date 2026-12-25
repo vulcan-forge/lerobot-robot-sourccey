@@ -10,8 +10,8 @@ from .generated import sourccey_pb2
 
 logger = logging.getLogger(__name__)
 
-# Both normalized shoulder lifts increase upward. Reject mismatched actions before dispatch.
-PROTOCOL_VERSION = 2
+# Positive lifts raise and positive gripper steps open on both arms. Reject mismatched actions before dispatch.
+PROTOCOL_VERSION = 3
 
 _LEFT_ARM_FIELDS = {
     "left_shoulder_pan.pos": "shoulder_pan",

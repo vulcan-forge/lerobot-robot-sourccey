@@ -24,6 +24,7 @@ from lerobot.motors.feetech.feetech import OperatingMode
 from lerobot.motors.motors_bus import MotorCalibration
 
 from lerobot_robot_sourccey.motors.homing import set_position_homings
+from lerobot_robot_sourccey.motors.gripper import gripper_mode
 from lerobot_robot_sourccey.motors.shoulder import shoulder_mode
 from lerobot_robot_sourccey.robots.sourccey_follower.shoulder_calibration_frame import (
     center_right_shoulder_frame,
@@ -170,7 +171,9 @@ class SourcceyFollowerCalibrator:
     ) -> Dict[str, MotorCalibration]:
         calibration = {}
         for motor, m in self.robot.bus.motors.items():
-            drive_mode = self.lift_mode if motor == "shoulder_lift" else int(motor == "gripper")
+            drive_mode = self.lift_mode if motor == "shoulder_lift" else 0
+            if motor == "gripper":
+                drive_mode = gripper_mode("right" if self.is_right else "left", leader=False)
 
             range_min = range_mins[motor]
             range_max = range_maxes[motor]
