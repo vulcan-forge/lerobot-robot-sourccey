@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time
+import uuid
 from collections import deque
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -137,6 +138,11 @@ def remote(
     control_channel=None,
     observation_only=False,
 ):
+    # The supervisor owns persistent identity. Standalone hosts stay legacy
+    # until provisioned, never using a model name or IP as a device ID.
+    device = os.environ.get("VULCAN_DEVICE_ID")
+    profile = {"version": 1, "device": device, "boot": uuid.uuid4().hex,
+               "revision": "sourccey-p3-v1", "parts": ["base", "lift", "left", "right"]} if device else None
     host = SourcceyHost(config)
     stack.callback(host.disconnect)
     wake = HostWake(lan=host.zmq_cmd_socket, channel=control_channel)
@@ -160,8 +166,15 @@ def remote(
     pipeline = ObservationPipeline()
     stack.callback(pipeline.close)
     observing = observation_only
+    receipts = {}  # Retain replay protection across disarm/re-enable.
     def new_session():
-        return CommandSession(robot, config.watchdog_timeout_ms / 1000, shared=observing)
+        session = CommandSession(robot, config.watchdog_timeout_ms / 1000, shared=observing)
+        if profile:
+            session.binding = ":".join(profile[key] for key in ("device", "boot", "revision"))
+            session.receipts = receipts
+            if observing:
+                session.studio_parts = frozenset()
+        return session
 
     session = new_session()
     drive = None
@@ -192,7 +205,9 @@ def remote(
                 request = json.loads(packet)
                 action_request = (
                     isinstance(request, dict)
-                    and set(request) <= {"actions", "request_id"}
+                    and set(request) <= {"actions", "request_id", "studio_parts"}
+                    and isinstance(request.get("studio_parts", []), list)
+                    and all(p in ("left", "right", "base", "lift") for p in request.get("studio_parts", []))
                     and type(request.get("actions")) is bool
                     and (
                         request.get("request_id") is None
@@ -218,6 +233,8 @@ def remote(
                 if manual_packet is None:
                     drive = None
                     session = new_session()
+                    if profile and observing and request["actions"]:
+                        session.studio_parts = frozenset(request.get("studio_parts", []))
                     changed = True
         generation, cloud_command = mailbox.take_command()
         try:
@@ -309,6 +326,10 @@ def remote(
                     "error": robot.control_error if observing else "",
                 },
             )
+            if profile:
+                telemetry["capabilities"]["connector"] = profile
+                if session.studio_parts is not None:
+                    telemetry["control"]["studio_parts"] = sorted(session.studio_parts)
             activity.record("actions", "enabled" if action_state[1] else "disabled")
             activity.record("owner", session.owner[0] if session.owner else "none")
             activity.record("relay", getattr(relay, "state", "offline"))
@@ -399,7 +420,7 @@ def status_sample(robot, telemetry):
         "control": telemetry.get("control", {}),
         "motors": telemetry["motors"] if "motors" in telemetry else robot.servo_connections(),
         "events": telemetry.get("events", {}),
-        "capabilities": robot.control_capabilities(),
+        "capabilities": telemetry["capabilities"] if "capabilities" in telemetry else robot.control_capabilities(),
         "cameras": {
             k: v.get("healthy", False) for k, v in robot._camera_health.items()
         },

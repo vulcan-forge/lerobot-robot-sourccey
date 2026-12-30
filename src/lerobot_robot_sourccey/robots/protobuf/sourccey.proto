@@ -93,4 +93,8 @@ message SourcceyRobotAction {
     // Opt in to rotating camera subsets during a shared LAN joint lease.
     // This is a transport hint, never a motor update_fields entry.
     bool prefer_joint_feedback = 11;
+
+    // Optional v1 connector envelope. Legacy protocol-3 clients omit both.
+    string connector_binding = 12;
+    bytes command_id = 13;
 }

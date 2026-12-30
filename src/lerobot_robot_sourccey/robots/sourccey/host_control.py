@@ -163,6 +163,9 @@ class CommandSession:
         # Only the explicitly started observation host shares bounded commands.
         # Legacy streams and dedicated controllers retain exclusive ownership.
         self.shared = shared
+        self.studio_parts = None
+        self.binding = None
+        self.receipts = {}
         self.leases = {}
         self._feedback_sides = set()
         self.last_command = self.last_motion = None
@@ -238,6 +241,8 @@ class CommandSession:
         for side in ("left", "right"):
             if "untorque_" + side in action or any(k.startswith(side + "_") for k in action):
                 parts.add(side)
+        if source[0] == "lan" and self.studio_parts is not None and not parts <= self.studio_parts:
+            return False
         self._expire(self.clock())
         # Never apply a subset of a mixed command, even if it contains zeros.
         if not parts or any(p in self.leases and self.leases[p][0] != source for p in parts):
@@ -316,6 +321,21 @@ class CommandSession:
             return False
         if action.get("stop_motion"):
             self.end("Explicit stop received")
+        if source[0] == "lan" and self.studio_parts is not None and not msg.connector_binding:
+            return False
+        if msg.connector_binding or msg.command_id:
+            if (msg.connector_binding != self.binding or len(msg.command_id) != 16
+                    or not msg.expires_at_unix_ms or remaining_ms > 500
+                    or msg.command_id in self.receipts):
+                return False
+            # Bound memory even on a flooded link. Never evict a live ID.
+            if len(self.receipts) >= 256:
+                now = self.wall_clock() * 1000
+                for key in [k for k, expiry in self.receipts.items() if expiry <= now]:
+                    del self.receipts[key]
+                if len(self.receipts) >= 256:
+                    return False
+            self.receipts[msg.command_id] = msg.expires_at_unix_ms
         if self.owner is not None and source != self.owner:
             return False
         if self.shared and self.owner is None and msg.expires_at_unix_ms:

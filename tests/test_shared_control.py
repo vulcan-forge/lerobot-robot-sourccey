@@ -27,6 +27,27 @@ def controls():
     return session, send, robot, clock
 
 
+def test_connector_rejects_replay_and_foreign_session(controls):
+    session, _, robot, _ = controls
+    session.binding = "bench:boot:r1"
+    session.studio_parts = frozenset({"base"})
+    assert not session.accept(LAN, robot.protobuf_converter.action_to_protobuf({"x.vel": .2}).SerializeToString())
+    denied = robot.protobuf_converter.action_to_protobuf({"z.pos": 10})
+    denied.expires_at_unix_ms = 100300
+    denied.command_id = b"b"*16
+    denied.connector_binding = session.binding
+    assert not session.accept(LAN, denied.SerializeToString())
+    msg = robot.protobuf_converter.action_to_protobuf({"x.vel": .2})
+    msg.expires_at_unix_ms = 100300
+    msg.command_id = b"a"*16
+    msg.connector_binding = "bench:other:r1"
+    assert not session.accept(LAN, msg.SerializeToString())
+    msg.connector_binding = session.binding
+    assert session.accept(LAN, msg.SerializeToString())
+    assert not session.accept(LAN, msg.SerializeToString())
+    assert robot.send_action.call_count == 1
+
+
 def test_video_opt_in_expires_with_accepted_manual_lan_arm_lease(controls):
     session, send, _, clock = controls
     joint = {"left_shoulder_pan.pos": 1, "untorque_left": False}
