@@ -94,6 +94,10 @@ class AudioPolicy:
             if not _identifier(speaker) or speaker not in self.speakers or command.get("duration_ms") != 3000:
                 raise ValueError("Invalid microphone playback test")
             fields[operation].add("replay_device_id")
+        if event["schema_version"] >= 3 and operation == "stop_recording" and "finish_request_id" in command:
+            if not _identifier(command["finish_request_id"]):
+                raise ValueError("Invalid recording request")
+            fields[operation].add("finish_request_id")
         if not isinstance(operation, str) or operation not in fields or set(command) != fields[operation]:
             raise ValueError("Invalid operation or command fields")
         if operation == "set_audio_direction":
@@ -351,6 +355,22 @@ class AudioEventReceiver:
                 return self._record(session, request, "rejected", "Recording unavailable or invalid offset", notify=False)
             self.last_transfer = self.clock()
             return self._record(session, request, "completed", "Recording chunk", notify=False, chunk=chunk)
+        if operation == "stop_recording" and "finish_request_id" in command:
+            target = command["finish_request_id"]
+            active = self.active
+            if (not active or active[:2] != (session, target) or not self.microphone_enabled
+                    or active[2]["command"]["operation"] != "record_microphone"
+                    or active[2]["command"]["device_id"] != command["device_id"]
+                    or active[2]["command"].get("level_only") or active[2]["command"].get("replay_device_id")):
+                return self._record(session, request, "rejected", "No matching recording", notify=False)
+            try:
+                audio = self.executor.finish_recording()
+            except Exception:
+                self._cancel_active("failed", "Could not finish recording")
+                return self._record(session, request, "failed", "Could not finish recording", notify=False)
+            self.active = None
+            self._record(session, target, "completed", "Recording finished early", audio=audio)
+            return self._record(session, request, "completed", "Recording finished", notify=False)
         if operation not in {"stop_playback", "stop_recording"}:
             if self.listening is not None and self.listening.process is not None:
                 return self._record(session, request, "rejected", "Stop listening before playback or short recording (half duplex)", notify=False)
@@ -442,6 +462,20 @@ class AudioEventReceiver:
                 except Exception:
                     self._cancel_active("failed", "Executor failure")
                 else:
+                    if (status is None and event["command"]["operation"] == "record_microphone"
+                            and now >= getattr(self, "_meter_due", 0)):
+                        self._meter_due = now + 75
+                        # Progress is ephemeral. Leave the durable result and deadline intact.
+                        meter = getattr(self.executor, "recording_levels", None)
+                        if meter:
+                            try:
+                                levels = meter()
+                                if levels:
+                                    progress = self._result(session, request, "recording", "Microphone level")
+                                    self.emit(dict(progress, levels_dbfs=levels))
+                            except Exception:
+                                # Metering must never interrupt capture or its cancellation.
+                                pass
                     if status:
                         extra = {}
                         if status == "completed" and event["command"]["operation"] == "record_microphone":

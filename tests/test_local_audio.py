@@ -76,6 +76,67 @@ def receiver(tmp_path):
     runtime.close()
 
 
+def test_finish_repairs_unfinalized_wav(tmp_path):
+    from types import SimpleNamespace
+    source = tmp_path / "audio.wav"
+    wav(source, frames=16000)
+    # arecord still advertises the requested length. Ignore a trailing half sample.
+    source.write_bytes(source.read_bytes()[:44 + 16001])
+    clips = []
+    def save(path):
+        with wave.open(str(path), "rb") as recording:
+            clips.append(recording.getnframes())
+        return {"artifact_id": "clip"}
+    player = SimpleNamespace(process=True, command={"operation": "record_microphone", "duration_ms": 1000},
+                             directory=SimpleNamespace(name=str(tmp_path)), work_root=tmp_path,
+                             cancel=lambda: True, artifacts=SimpleNamespace(save=save))
+    assert LocalAudioExecutor.finish_recording(player)["artifact_id"] == "clip"
+    assert clips == [8000]
+
+
+def test_early_finish_scoped_to_active_request(receiver):
+    runtime, player, _ = receiver
+    runtime.submit(switches())
+    runtime.submit(record())
+    runtime.tick()
+    player.finish_recording = lambda: {"artifact_id": "clip"}
+    def finish(key, target):
+        return runtime.submit(event(key, "stop_recording", device_id="microphone", finish_request_id=target))
+    assert finish("wrong", "other")["status"] == "rejected"
+    assert runtime.submit(record())["status"] == "recording"
+    assert finish("done", "record")["status"] == "completed"
+    assert runtime.submit(record())["audio"] == {"artifact_id": "clip"}
+    assert not runtime.active
+    assert finish("done", "record")["status"] == "completed"
+    assert finish("late", "record")["status"] == "rejected"
+
+
+def test_live_meter_only_reports_new_frames_for_pending_recording(receiver, tmp_path):
+    runtime, player, _ = receiver
+    updates = []
+    runtime.emit = updates.append
+    runtime.submit(switches())
+    runtime.submit(record())
+    runtime.tick()
+    from types import SimpleNamespace
+    player.process = object()
+    player.command = record()["command"]
+    player.directory = SimpleNamespace(name=str(tmp_path))
+    player._meter_size = 0
+    player.recording_levels = lambda: LocalAudioExecutor.recording_levels(player)
+    assert player.recording_levels() == []
+    with wave.open(str(tmp_path / "audio.wav"), "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(bytes(800) + b"\x00\x40" * 400)
+    runtime.tick()
+    assert updates[-1]["levels_dbfs"] == [-90, -6]
+    assert updates[-1]["request_id"] == "record"
+    assert player.recording_levels() == []
+    assert "levels_dbfs" not in runtime.submit(record())
+    runtime.submit(switches("disable", microphone=False))
+    assert runtime.submit(record())["status"] == "cancelled"
+
+
 def test_explicit_enable_record_and_disable_cancels(receiver):
     runtime, player, _ = receiver
     assert runtime.submit(record())["status"] == "rejected"

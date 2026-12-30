@@ -47,6 +47,16 @@ motor ownership; standalone remote mode retains its cloud-lease requirement. Req
 execution and results remain in the existing event channel. Remote traffic cannot
 select device paths. Software speaker/microphone switches start disabled.
 
+During a short microphone recording, optional progress results with status
+`recording` carry `levels_dbfs` for the same request ID. Each batch contains
+up to ten 25 ms mono RMS measurements, oldest first. They are transient and
+may be dropped. Only a completed recording returns an artifact for download.
+For early completion send a separate `stop_recording` command with the same
+device and `finish_request_id` set to the active recording request ID. The
+original request returns the artifact. An unmatched ID is rejected. Omitting
+this field cancels the recording without keeping the partial clip.
+Older hosts omit the measurements. Clients must still enforce the original deadline.
+
 Pass `--events-config PATH` to enable a trusted local audio/event profile. Kiosk
 full setup creates it at `/etc/sourccey-kiosk/events.json`. It specifies
 `enabled`, `profile_id`, `recording_root`, `ledger_path`, `playback_allowed`,

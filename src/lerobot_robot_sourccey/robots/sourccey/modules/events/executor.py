@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 import json
+import math
+import struct
 import os
 from pathlib import Path
 import signal
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 
 from .artifacts import AudioArtifacts
 from .runtime import _identifier
@@ -125,6 +128,7 @@ class LocalAudioExecutor:
         if operation == "play_audio":
             task["source"] = str(Path(self.config.playback_files[command["artifact_id"]]).resolve(strict=True))
         (folder / "task.json").write_text(json.dumps(task), encoding="utf-8")
+        self._meter_size = 0
         self.command = dict(command)
         self.completion = None
         # No shell and no event text in argv. The open pipe is the parent's lease.
@@ -132,6 +136,54 @@ class LocalAudioExecutor:
         self.process = self.popen([sys.executable, str(Path(__file__).with_name("worker.py")), str(folder)],
                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def finish_recording(self):
+        """Keep only complete samples from the current private arecord file."""
+        if (self.process is None or self.command["operation"] != "record_microphone"
+                or self.command.get("level_only") or self.command.get("replay_device_id")):
+            raise ValueError("No short recording")
+        with (Path(self.directory.name) / "audio.wav").open("rb") as source:
+            header = source.read(44)
+            if (header[:4] != b"RIFF" or header[8:12] != b"WAVE" or header[36:40] != b"data"
+                    or struct.unpack_from("<HHIIHH", header, 20) != (1, 1, 16000, 32000, 2, 16)):
+                raise ValueError("Unexpected microphone format")
+            data = source.read(self.command["duration_ms"] * 32)
+        if len(data) < 9600:
+            raise ValueError("Recording too short")
+        if not self.cancel():
+            raise RuntimeError("Could not stop recorder")
+        with tempfile.TemporaryDirectory(dir=self.work_root) as folder:
+            clip = Path(folder) / "partial.wav"
+            with wave.open(str(clip), "wb") as out:
+                out.setparams((1, 2, 16000, 0, "NONE", ""))
+                out.writeframes(data[:len(data) // 2 * 2])
+            return self.artifacts.save(clip)
+
+    def recording_levels(self):
+        """Read only new complete 25 ms windows from arecord's private mono WAV."""
+        if (self.process is None or self.command["operation"] != "record_microphone"
+                or self.command.get("level_only") or self.command.get("replay_device_id")):
+            return []
+        try:
+            with (Path(self.directory.name) / "audio.wav").open("rb") as wav:
+                header = wav.read(44)
+                if header[:4] != b"RIFF" or header[8:12] != b"WAVE" or header[36:40] != b"data":
+                    return []
+                size = (os.fstat(wav.fileno()).st_size - 44) // 800
+                if size <= self._meter_size:
+                    return []
+                start = max(self._meter_size, size - 10)
+                wav.seek(44 + start * 800)
+                data = wav.read((size - start) * 800)
+        except OSError:
+            return []
+        levels = []
+        for frame in range(len(data) // 800):
+            samples = struct.unpack_from("<400h", data, frame * 800)
+            rms = math.sqrt(sum(v * v for v in samples) / 400)
+            levels.append(round(20 * math.log10(max(1, rms) / 32768)))
+        self._meter_size = start + len(levels)
+        return levels
 
     def poll(self):
         if self.process is None:

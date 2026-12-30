@@ -167,6 +167,9 @@
             "operation": {
               "const": "stop_recording"
             },
+            "finish_request_id": {
+              "$ref": "#/$defs/id"
+            },
             "device_id": {
               "$ref": "#/$defs/id"
             }
